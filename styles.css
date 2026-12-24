@@ -522,3 +522,29 @@ details.mais>summary::after{content:"▾";font-size:12px;margin-inline-start:2px
 .card.plano.inativo{opacity:.6}
 .plano-card{padding:14px 16px;border:1px solid var(--linha);border-radius:12px}
 .filtros input[type=search]{flex:1 1 240px;min-height:44px}
+
+/* ---------- v7: várias barbearias, painel do dono ---------- */
+.sem-estoque [data-ac=cmd],.sem-estoque [data-acao=cmd],.sem-barbeiro .so-barbeiro,.sem-barbeiro a[href="#barbeiro"],.sem-planos .so-planos{display:none!important}
+.coluna>header{display:flex;align-items:center;gap:10px}
+.coluna>header>div{flex:1;min-width:0}
+.pausa-btn{flex:none}
+.pausa-rapidos{margin-top:12px}
+.pausa-rapidos .btn{min-width:72px}
+.lojas-grade{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:16px;margin:16px 0}
+.card.loja{display:grid;gap:10px;align-content:start}
+.card.loja.bloqueada{border-color:light-dark(#e8b4b4,#6b2a2a)}
+.loja-topo{display:flex;justify-content:space-between;align-items:flex-start;gap:10px}
+.loja-topo h3{margin:0;font-size:20px}
+.loja-link{font-size:14px;word-break:break-all}
+.card.loja .ajuda,.card.loja .aviso{margin:0}
+.mods{display:flex;flex-wrap:wrap;gap:6px}
+.mod{font-size:12px;padding:3px 8px;border-radius:99px;border:1px solid var(--linha)}
+.mod.on{color:var(--ok);border-color:color-mix(in srgb,var(--ok) 40%,transparent)}
+.mod.off{color:var(--sub);text-decoration:line-through;opacity:.7}
+.uso{font-size:13px;color:var(--sub);margin:0}
+.mods-edit{display:grid;gap:6px;border:1px solid var(--linha);border-radius:12px;padding:12px 14px}
+.mods-edit legend{font-weight:600;padding:0 6px}
+.planos-site h1{margin:0 0 8px}
+.termos ul{margin:0;padding-left:18px;display:grid;gap:6px}
+.login-card .seg-tipo{margin:4px 0 0}
+.login-card .seg-tipo .pill>span{min-height:40px;padding:6px 12px;font-size:14px}

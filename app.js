@@ -1,5 +1,5 @@
 // =====================================================================
-//  app.js — site do cliente, área do barbeiro (#barbeiro) e painel (#admin)   versão 6
+//  app.js — site do cliente, área do barbeiro (#barbeiro) e painel (#admin)   versão 7
 // =====================================================================
 {
   'use strict';
@@ -174,9 +174,10 @@
 
   async function abrirSite() {
     app.innerHTML = '<p class="carregando">Carregando…</p>';
-    try { PUB = await Api.publico(); }
+    try { PUB = await Api.publico(); document.body.classList.toggle('sem-barbeiro', PUB.modulos && PUB.modulos.barbeiro === false); }
     catch (e) {
-      app.innerHTML = `<div class="erro-geral"><h1>Não foi possível carregar</h1><p>${esc(e.message)}</p><button class="btn" type="button" data-recarregar>Tentar de novo</button></div>`;
+      const tit = e.status === 404 ? 'Endereço não encontrado' : e.status === 423 ? 'Barbearia indisponível' : 'Não foi possível carregar';
+      app.innerHTML = `<div class="erro-geral"><h1>${tit}</h1><p>${esc(e.message)}</p>${e.status === 404 || e.status === 423 ? `<a class="btn btn-sec" href="${Api.demo ? location.pathname : '/'}">Acessar outra barbearia</a>` : '<button class="btn" type="button" data-recarregar>Tentar de novo</button>'}</div>`;
       return;
     }
     aplicarMarca(PUB.config, false);
@@ -233,7 +234,7 @@
     </main>
     <footer class="rodape"><div class="wrap">
       <span>© ${new Date().getFullYear()} ${esc(c.nome)}</span>
-      <span class="rodape-links"><a href="#conta">Minha conta</a><a href="#barbeiro">Área do barbeiro</a><a href="#admin">Administrador</a></span>
+      <span class="rodape-links"><a href="#conta">Minha conta</a>${(PUB.planos || []).length ? '<a href="#planos">Planos de assinatura</a>' : ''}<a href="#barbeiro" class="so-barbeiro">Área do barbeiro</a><a href="#admin">Administrador</a></span>
     </div></footer>${botaoWhats(c)}`;
   }
 
@@ -502,6 +503,32 @@
     if (e.target.name === 'l_codigo') { e.target.value = U.soDigitos(e.target.value).slice(0, 6); L.codigo = e.target.value; if (L.codigo.length === 6 && L.etapa === 'codigo') e.target.closest('.login-cli').querySelector('[data-l=verificar]').click(); }
   });
 
+  // =========================================================== PLANOS (#planos) — página discreta, link no rodapé
+  async function abrirPlanosSite() {
+    app.innerHTML = '<p class="carregando">Carregando…</p>';
+    try { if (!PUB) PUB = await Api.publico(); }
+    catch (e) { app.innerHTML = `<div class="erro-geral"><h1>Não foi possível carregar</h1><p>${esc(e.message)}</p></div>`; return; }
+    const c = PUB.config, pls = PUB.planos || [];
+    aplicarMarca(c, false);
+    document.title = c.nome + ' · Planos';
+    const inc = p => [p.creditos.cabeloIlimitado ? 'Cabelo ilimitado' : p.creditos.cabelo ? `${p.creditos.cabelo} corte${p.creditos.cabelo > 1 ? 's' : ''} de cabelo por mês` : '',
+      p.creditos.barbaIlimitado ? 'Barba ilimitada' : p.creditos.barba ? `${p.creditos.barba} barba${p.creditos.barba > 1 ? 's' : ''} por mês` : ''].filter(Boolean);
+    const msg = p => `Olá! Tenho interesse no ${p.nome} (${U.dinheiro(p.valor)}/mês) da ${c.nome}. Como faço para assinar?`;
+    app.innerHTML = `<header class="topo"><div class="wrap topo-in"><a class="marca" href="#">${logoHTML(c)}<span>${esc(c.nome)}</span></a><a class="btn btn-sm" href="#">Agendar</a></div></header>
+      <main class="wrap conta planos-site"><h1>Planos de assinatura</h1>
+      ${pls.length ? `<div class="planos-grade">${pls.map(p => `<article class="card plano"><h3>${esc(p.nome)}</h3><p class="preco">${U.dinheiro(p.valor)}<small>/mês</small></p>
+          <ul>${inc(p).map(i => `<li>${esc(i)}</li>`).join('')}<li>${p.cobranca === 'recorrente' ? 'Renovação mensal' : 'Pagamento mês a mês'}</li></ul>
+          ${p.descricao ? `<p class="ajuda">${esc(p.descricao)}</p>` : ''}
+          ${c.whatsapp ? `<a class="btn btn-g" href="${esc(waLink(c.whatsapp, msg(p)))}" target="_blank" rel="noopener">Quero assinar</a>` : '<p class="ajuda">Assine na barbearia.</p>'}</article>`).join('')}</div>
+        <section class="card termos"><h2>Como funciona</h2><ul>
+          <li>Os cortes e barbas do plano valem por ciclo de 1 mês, contado a partir da assinatura. O que não for usado no mês não acumula.</li>
+          <li>Com o plano, você continua agendando normalmente pelo site; o horário aparece como "no plano".</li>
+          <li>Se a mensalidade atrasar, o plano fica suspenso até o pagamento — você ainda pode agendar, pagando o serviço.</li>
+          <li>Para cancelar ou tirar dúvidas, fale com a barbearia${c.whatsapp ? ' pelo WhatsApp' : ''}.</li></ul></section>`
+      : '<p class="vazio">Nenhum plano disponível no momento.</p>'}
+      </main>${botaoWhats(c)}`;
+  }
+
   // ===================================================== COMUM PAINÉIS
   const fmtMes = mes => { const [y, m] = mes.split('-').map(Number); const n = MESES[m - 1]; return `${n[0].toUpperCase() + n.slice(1)} de ${y}`; };
   const inicioSemana = iso => U.addDias(iso, -((U.diaSemana(iso) + 6) % 7));
@@ -725,6 +752,22 @@
     });
   }
 
+  // pausa rápida (almoço, intervalo): um toque e o horário some do site
+  function modalPausa(b, data, depois) {
+    const md = modal({
+      titulo: 'Pausa — ' + b.nome, botao: '', fechar: 'Cancelar',
+      corpo: `<p class="ajuda">${fmtDataLonga(data)}. O horário some do site na hora; os agendamentos já marcados continuam.</p>
+        <div class="campos"><label>A partir de<input type="time" name="ini" step="300" value="${horaRedonda(data)}"></label></div>
+        <div class="rapidos pausa-rapidos">${[15, 30, 45, 60, 90].map(n => `<button type="button" class="btn btn-sm" data-min="${n}">${n < 60 ? n + ' min' : Math.floor(n / 60) + (n % 60 ? 'h30' : 'h')}</button>`).join('')}</div>`,
+    });
+    md.el.addEventListener('click', async e => {
+      const bt = e.target.closest('[data-min]'); if (!bt) return;
+      const ini = U.toMin(md.form.ini.value || horaRedonda(data)), fim = Math.min(1439, ini + Number(bt.dataset.min));
+      bt.disabled = true;
+      try { await Api.admin.salvarBloqueio({ barbeiroId: b.id, data, dataFim: data, diaInteiro: false, inicio: U.toHora(ini), fim: U.toHora(fim), motivo: 'Pausa' }); toast(`Pausa de ${b.nome}: ${U.toHora(ini)} às ${U.toHora(fim)}.`); md.fechar(); depois(); }
+      catch (err) { toast(err.message, 'erro'); bt.disabled = false; }
+    });
+  }
   // próxima hora "redonda" (de 5 em 5 min) se for hoje; senão 09:00
   function horaRedonda(data) { if (data !== U.hojeISO()) return '09:00'; const m = Math.ceil(U.agoraMin() / 5) * 5; return U.toHora(Math.min(1435, m)); }
   // fechar agenda (admin escolhe quem; barbeiro fecha só a dele) — por minutos ou dia inteiro
@@ -804,11 +847,11 @@
   });
   function trocarManifesto(area) {
     const l = $('link[rel=manifest]'), t = $('meta[name=apple-mobile-web-app-title]');
-    if (l) l.href = { admin: 'manifest-admin.webmanifest', barbeiro: 'manifest-barbeiro.webmanifest' }[area] || 'manifest.webmanifest';
+    if (l) l.href = { admin: '/manifest-admin.webmanifest', barbeiro: '/manifest-barbeiro.webmanifest' }[area] || '/manifest.webmanifest';
     if (t) t.content = { admin: 'Painel', barbeiro: 'Minha agenda' }[area] || 'Agendar';
   }
   if ('serviceWorker' in navigator && location.protocol === 'https:' && !Api.demo) {
-    window.addEventListener('load', () => { navigator.serviceWorker.register('sw.js').catch(() => {}); });
+    window.addEventListener('load', () => { navigator.serviceWorker.register('/sw.js').catch(() => {}); });
   }
 
   // =================================================== ÁREA DO BARBEIRO
@@ -843,13 +886,13 @@
   async function abrirBarbeiro() {
     if (!Api.sessao('barb')) return loginBarbeiro();
     app.innerHTML = '<p class="carregando">Carregando…</p>';
-    try { const r = await Api.barb.inicio(); BB.me = r.barbeiro; BB.cfg = r.config; BB.servicos = r.servicos; BB.produtos = r.produtos || []; }
+    try { const r = await Api.barb.inicio(); BB.me = r.barbeiro; BB.cfg = r.config; BB.servicos = r.servicos; BB.produtos = r.produtos || []; aplicarModulos(r.modulos); }
     catch (e) { if (e.auth) return loginBarbeiro(); app.innerHTML = `<div class="erro-geral"><p>${esc(e.message)}</p><button class="btn" type="button" data-recarregar>Tentar de novo</button></div>`; return; }
     aplicarMarca(BB.cfg, true); document.title = BB.me.nome + ' · Agenda';
     app.innerHTML = `<div class="adm"><header class="adm-topo"><div class="wrap topo-in">
         <span class="marca">${avatar(BB.me)}<span>${esc(BB.me.nome)}</span></span>
         <div class="adm-acoes">${btnInstalar()}<button class="btn btn-sec btn-sm" id="sair" type="button">Sair</button></div></div>
-        <nav class="wrap abas scroll" id="abas" aria-label="Seções">${ABAS_B.map(([k, n]) => `<button type="button" data-aba="${k}">${n}</button>`).join('')}</nav></header>
+        <nav class="wrap abas scroll" id="abas" aria-label="Seções">${ABAS_B.filter(([k]) => k !== 'ganhos' || modOk('financeiro')).map(([k, n]) => `<button type="button" data-aba="${k}">${n}</button>`).join('')}</nav></header>
       ${Api.demo ? '<p class="faixa-demo">Modo demonstração — os dados ficam só neste navegador.</p>' : ''}
       <main class="wrap adm-main" id="adm-main"></main></div>`;
     $('#sair').onclick = () => { Api.sair('barb'); loginBarbeiro(); };
@@ -1021,22 +1064,30 @@
   // ========================================================== ADMIN
   const A = { tab: 'agenda', data: U.hojeISO(), D: null, ags: [], mesFin: U.hojeISO().slice(0, 7), mesRel: U.hojeISO().slice(0, 7), relB: '',
     dp: { ...periodoMes(), cat: '', status: '', busca: '' }, est: { ...periodoMes(), prod: '', tipo: '', busca: '', cat: '', baixo: false } };
+  // módulos do pacote da barbearia (o servidor também bloqueia; aqui só some da tela)
+  let MODS = {};
+  const modOk = k => MODS[k] !== false;
+  function aplicarModulos(m) { MODS = m || {}; Object.keys(U.MODULOS).forEach(k => document.body.classList.toggle('sem-' + k, !modOk(k))); }
+  const MOD_ABA = { clientes: 'clientes', planos: 'planos', financeiro: 'financeiro', relatorios: 'financeiro', despesas: 'despesas', estoque: 'estoque' };
   const ABAS = [['agenda', 'Agenda'], ['clientes', 'Clientes'], ['planos', 'Planos'], ['financeiro', 'Financeiro'], ['despesas', 'Despesas'], ['estoque', 'Estoque'], ['relatorios', 'Relatórios'], ['barbeiros', 'Barbeiros'], ['servicos', 'Serviços'], ['folgas', 'Folgas'], ['config', 'Configurações']];
 
   function telaLogin() {
     app.innerHTML = `<div class="login"><form class="card login-card" id="login" novalidate>
       <div class="login-marca"><span class="logo logo-vazia">${poste()}</span></div>
       <h1>Painel da barbearia</h1>
-      <label>Senha do administrador<input type="password" name="senha" autocomplete="current-password" maxlength="100" required></label>
+      <label>Usuário<input name="usuario" autocomplete="username" autocapitalize="none" maxlength="30" required></label>
+      <label>Senha<input type="password" name="senha" autocomplete="current-password" maxlength="100" required></label>
+      <label class="check"><input type="checkbox" name="lembrar"> Manter conectado neste aparelho</label>
       <button class="btn btn-g" type="submit">Entrar</button>
-      ${Api.demo ? '<p class="ajuda">Demonstração: a senha é <b>admin</b>.</p>' : ''}
+      ${Api.demo ? '<p class="ajuda">Demonstração: usuário <b>admin</b>, senha <b>admin</b>.</p>' : ''}
+      <p class="ajuda">Esqueceu o acesso? Fale com o suporte do sistema.</p>
       <p class="ajuda">É barbeiro? <a href="#barbeiro">Entre pela área do barbeiro</a>.</p>
       <a class="link" href="#inicio">← Voltar ao site</a></form></div>`;
     document.title = 'Painel · Entrar';
-    const f = $('#login'); f.senha.focus();
+    const f = $('#login'); f.usuario.focus();
     f.addEventListener('submit', async e => {
       e.preventDefault(); const b = f.querySelector('button'); b.disabled = true;
-      try { await Api.login({ papel: 'adm', senha: f.senha.value }); abrirAdmin(); } catch (err) { toast(err.message, 'erro'); f.senha.select(); }
+      try { await Api.login({ papel: 'adm', usuario: f.usuario.value, senha: f.senha.value, lembrar: f.lembrar.checked }); abrirAdmin(); } catch (err) { toast(err.message, 'erro'); f.senha.select(); }
       b.disabled = false;
     });
   }
@@ -1046,7 +1097,7 @@
     app.innerHTML = `<div class="adm"><header class="adm-topo"><div class="wrap topo-in">
         <span class="marca" id="adm-marca"></span>
         <div class="adm-acoes">${btnInstalar()}<a class="btn btn-sec btn-sm" href="#inicio">Ver site</a><button class="btn btn-sec btn-sm" id="sair" type="button">Sair</button></div></div>
-        <nav class="wrap abas scroll" id="abas" aria-label="Seções do painel">${ABAS.map(([k, n]) => `<button type="button" data-aba="${k}">${n}</button>`).join('')}</nav></header>
+        <nav class="wrap abas scroll" id="abas" aria-label="Seções do painel"></nav></header>
       ${Api.demo ? '<p class="faixa-demo">Modo demonstração — os dados ficam só neste navegador.</p>' : ''}
       <p class="faixa-demo faixa-alerta" id="aviso-seg" hidden></p>
       <main class="wrap adm-main" id="adm-main"><p class="carregando">Carregando…</p></main></div>`;
@@ -1055,8 +1106,10 @@
     try { A.D = await Api.admin.dados(); }
     catch (e) { if (e.auth) return telaLogin(); $('#adm-main').innerHTML = `<p class="vazio">${esc(e.message)}</p>`; return; }
     aplicarMarca(A.D.config, true);
+    aplicarModulos(A.D.modulos);
+    if (MOD_ABA[A.tab] && !modOk(MOD_ABA[A.tab])) A.tab = 'agenda';
+    $('#abas').innerHTML = ABAS.filter(([k]) => !MOD_ABA[k] || modOk(MOD_ABA[k])).map(([k, n]) => `<button type="button" data-aba="${k}">${n}</button>`).join('');
     $('#adm-marca').innerHTML = `${logoHTML(A.D.config)}<span>${esc(A.D.config.nome)}</span>`;
-    if (A.D.avisoSeguranca && !Api.demo) { const av = $('#aviso-seg'); av.hidden = false; av.textContent = 'Segurança: a senha do painel (ADMIN_PASSWORD) é fraca ou curta. Troque no Cloudflare por uma com 12+ caracteres, misturando letras, números e símbolos.'; }
     renderAba();
   }
   async function recarregar() { A.D = await Api.admin.dados(); aplicarMarca(A.D.config, true); const mm = $('#adm-marca'); if (mm) mm.innerHTML = `${logoHTML(A.D.config)}<span>${esc(A.D.config.nome)}</span>`; }
@@ -1115,10 +1168,12 @@
       ${cols.length ? `<div class="colunas">${cols.map(b => {
         const h = (b.horarios || [])[dow];
         const lista = A.ags.filter(a => a.barbeiroId === b.id).sort((x, y) => x.inicio - y.inicio);
-        return `<section class="coluna"><header>${avatar(b)}<div><strong>${esc(b.nome)}</strong><span>${h && h.aberto ? `${h.inicio}–${h.fim}` : 'Folga neste dia'}</span></div></header>
+        return `<section class="coluna"><header>${avatar(b)}<div><strong>${esc(b.nome)}</strong><span>${h && h.aberto ? `${h.inicio}–${h.fim}` : 'Folga neste dia'}</span></div>${h && h.aberto ? `<button type="button" class="btn btn-sec btn-sm pausa-btn" data-pausa="${esc(b.id)}">Pausa</button>` : ''}</header>
           ${lista.length ? `<ol class="ags">${lista.map(itemAg).join('')}</ol>` : '<p class="vazio">Nenhum agendamento.</p>'}</section>`;
       }).join('')}</div>` : '<p class="vazio">Cadastre um barbeiro na aba Barbeiros para começar.</p>'}`;
     box.onclick = e => {
+      const pz = e.target.closest('[data-pausa]');
+      if (pz) return modalPausa(barbDe(pz.dataset.pausa), A.data, async () => { await recarregar(); renderAba(); });
       const r = e.target.closest('[data-rem-bl]');
       if (r) return seguro(async () => { await Api.admin.excluirBloqueio(r.dataset.remBl); await recarregar(); toast('Agenda reaberta.'); desenharAgenda(); });
       acaoAg(e, A.ags, () => seguro(atualizarAgenda));
@@ -1764,6 +1819,7 @@
         <label>Cliente pode cancelar pelo site até<select name="cancelarAte">${[[0, 'A qualquer momento'], [60, '1 hora antes'], [120, '2 horas antes'], [240, '4 horas antes'], [720, '12 horas antes'], [1440, '1 dia antes'], [2880, '2 dias antes']].map(([v, n]) => `<option value="${v}"${Number(c.cancelarAte) === v ? ' selected' : ''}>${n}</option>`).join('')}</select></label>
         <label>Tolerância de atraso da mensalidade<select name="toleranciaDias">${[0, 3, 5, 7, 10, 15].map(v => `<option value="${v}"${Number(c.toleranciaDias) === v ? ' selected' : ''}>${v ? v + ' dias' : 'Nenhuma'}</option>`).join('')}</select></label>
         <label class="check full"><input type="checkbox" name="faltaConsome"${c.faltaConsome !== false ? ' checked' : ''}> Falta sem aviso gasta o crédito do plano</label>
+        <label class="check full so-planos"><input type="checkbox" name="mostrarPlanos"${c.mostrarPlanos !== false ? ' checked' : ''}> Mostrar os planos no site (link discreto no rodapé: "Planos de assinatura")</label>
       </div><p class="ajuda">Passou da tolerância, o plano fica suspenso: o cliente ainda agenda, mas pagando o serviço, até a mensalidade ser recebida.</p>
       <p class="ajuda">Código de acesso por e-mail: <b>${A.D.emailConfigurado ? 'configurado' : 'não configurado'}</b>${A.D.emailConfigurado ? '' : ' — sem ele, clientes não conseguem entrar no site para agendar (veja o passo a passo do Resend)'}.</p></section>
       <section class="card"><h3>Mensagem de confirmação no WhatsApp</h3>
@@ -1783,7 +1839,7 @@
       if (!f.nome.value.trim()) return toast('Informe o nome da barbearia.', 'erro');
       const w = U.soDigitos(f.whatsapp.value);
       seguro(async () => {
-        await Api.admin.salvarConfig({ ...c, nome: f.nome.value.trim(), cor: f.cor.value, slogan: f.slogan.value.trim(), whatsapp: w ? (w.length <= 11 ? '55' + w : w) : '', telefone: f.telefone.value.trim(), endereco: f.endereco.value.trim(), mapa: f.mapa.value.trim(), instagram: f.instagram.value.trim().replace(/^@/, ''), sobre: f.sobre.value.trim(), grade: Number(f.grade.value), antecedencia: Number(f.antecedencia.value), diasAFrente: Number(f.diasAFrente.value), fuso: f.fuso.value, cancelarAte: Number(f.cancelarAte.value), toleranciaDias: Number(f.toleranciaDias.value), faltaConsome: f.faltaConsome.checked, msgConfirmacao: f.msgConfirmacao.value.trim() });
+        await Api.admin.salvarConfig({ ...c, nome: f.nome.value.trim(), cor: f.cor.value, slogan: f.slogan.value.trim(), whatsapp: w ? (w.length <= 11 ? '55' + w : w) : '', telefone: f.telefone.value.trim(), endereco: f.endereco.value.trim(), mapa: f.mapa.value.trim(), instagram: f.instagram.value.trim().replace(/^@/, ''), sobre: f.sobre.value.trim(), grade: Number(f.grade.value), antecedencia: Number(f.antecedencia.value), diasAFrente: Number(f.diasAFrente.value), fuso: f.fuso.value, cancelarAte: Number(f.cancelarAte.value), toleranciaDias: Number(f.toleranciaDias.value), faltaConsome: f.faltaConsome.checked, mostrarPlanos: f.mostrarPlanos.checked, msgConfirmacao: f.msgConfirmacao.value.trim() });
         await recarregar(); toast('Configurações salvas.');
       });
     };
@@ -1973,11 +2029,182 @@
     });
   }
 
+  // =================================================== PÁGINA INICIAL (sem barbearia no endereço)
+  function telaInicial() {
+    const ult = Api.ultimaLoja();
+    // aberto como app instalado: volta direto para a última barbearia usada
+    if (ult && window.matchMedia && matchMedia('(display-mode: standalone)').matches) { location.replace(Api.linkLoja(ult, location.hash)); return; }
+    document.title = 'Acessar barbearia';
+    app.innerHTML = `<div class="login"><form class="card login-card" id="acesso" novalidate>
+      <div class="login-marca"><span class="logo logo-vazia">${poste()}</span></div>
+      <h1>Acessar barbearia</h1>
+      <label>Código da barbearia<input name="codigo" autocapitalize="none" autocomplete="organization" maxlength="40" placeholder="ex.: barbearia-do-ze" value="${esc(ult)}" required></label>
+      <div class="seg-tipo"><label class="pill"><input type="radio" name="area" value="" checked><span>Site / agendar</span></label><label class="pill"><input type="radio" name="area" value="#admin"><span>Administrador</span></label><label class="pill"><input type="radio" name="area" value="#barbeiro"><span>Barbeiro</span></label></div>
+      <button class="btn btn-g" type="submit">Continuar</button>
+      <p class="ajuda">O código é o final do link da barbearia. Ex.: em <b>${esc(location.host || 'site')}/barbearia-do-ze</b>, o código é <b>barbearia-do-ze</b>.</p></form></div>`;
+    const f = $('#acesso');
+    f.addEventListener('submit', e => {
+      e.preventDefault();
+      const c = f.codigo.value.trim().toLowerCase().replace(/^.*\//, '');
+      if (!/^[a-z0-9-]{3,40}$/.test(c)) { toast('Digite o código da barbearia.', 'erro'); return; }
+      location.href = Api.linkLoja(c, f.querySelector('input[name=area]:checked').value);
+    });
+  }
+
+  // =================================================== PAINEL DO DONO (/dono)
+  const DN = { lojas: [], busca: '', filtro: '' };
+  function abrirDono() {
+    document.title = 'Painel do dono';
+    document.body.classList.remove(...Object.keys(U.MODULOS).map(k => 'sem-' + k));
+    if (!Api.dono.sessao()) return loginDono();
+    app.innerHTML = `<div class="adm"><header class="adm-topo"><div class="wrap topo-in">
+        <span class="marca"><span class="logo logo-vazia">${poste()}</span><span>Painel do dono</span></span>
+        <div class="adm-acoes"><button class="btn btn-sec btn-sm" id="dn-sair" type="button">Sair</button></div></div></header>
+      ${Api.demo ? '<p class="faixa-demo">Modo demonstração — os dados ficam só neste navegador.</p>' : ''}
+      <p class="faixa-demo faixa-alerta" id="dn-aviso" hidden></p>
+      <main class="wrap adm-main" id="dn-main"><p class="carregando">Carregando…</p></main></div>`;
+    $('#dn-sair').onclick = () => { Api.dono.sair(); loginDono(); };
+    if (DN.aviso && !Api.demo) { const a = $('#dn-aviso'); a.hidden = false; a.textContent = 'Segurança: a senha do painel do dono (ADMIN_PASSWORD) é fraca ou curta. Troque no Cloudflare por uma com 12+ caracteres, misturando letras, números e símbolos.'; }
+    carregarDono();
+  }
+  function loginDono() {
+    app.innerHTML = `<div class="login"><form class="card login-card" id="dn-login" novalidate>
+      <div class="login-marca"><span class="logo logo-vazia">${poste()}</span></div>
+      <h1>Painel do dono</h1>
+      <label>Senha<input type="password" name="senha" autocomplete="current-password" maxlength="100" required></label>
+      <button class="btn btn-g" type="submit">Entrar</button>
+      ${Api.demo ? '<p class="ajuda">Demonstração: a senha é <b>admin</b>.</p>' : '<p class="ajuda">É a senha do secret ADMIN_PASSWORD no Worker.</p>'}</form></div>`;
+    const f = $('#dn-login'); f.senha.focus();
+    f.addEventListener('submit', async e => {
+      e.preventDefault(); const b = f.querySelector('button'); b.disabled = true;
+      try { const r = await Api.dono.login(f.senha.value); DN.aviso = r.aviso; abrirDono(); } catch (err) { toast(err.message, 'erro'); f.senha.select(); }
+      b.disabled = false;
+    });
+  }
+  async function carregarDono() {
+    try { DN.lojas = await Api.dono.lojas(); }
+    catch (e) { if (e.auth) return loginDono(); $('#dn-main').innerHTML = `<p class="vazio">${esc(e.message)}</p>`; return; }
+    renderDono();
+  }
+  const nomePacote = k => (U.PACOTES[k] || { nome: 'Personalizado' }).nome;
+  function renderDono() {
+    const m = $('#dn-main'); if (!m) return;
+    const L = DN.lojas, q = DN.busca.toLowerCase().trim();
+    const l = L.filter(x => (!q || x.nome.toLowerCase().includes(q) || x.slug.includes(q) || (x.responsavel || '').toLowerCase().includes(q) || (x.cidade || '').toLowerCase().includes(q)) && (!DN.filtro || x.status === DN.filtro));
+    const ativas = L.filter(x => x.status === 'ativa');
+    m.innerHTML = `<div class="barra"><h2>Barbearias</h2><button class="btn" id="dn-nova" type="button">+ Nova barbearia</button></div>
+      <div class="kpis"><div><span>Barbearias ativas</span><b>${ativas.length}</b></div><div><span>Bloqueadas</span><b class="${L.length - ativas.length ? 'deve' : ''}">${L.length - ativas.length}</b></div>
+        <div><span>Mensalidades (ativas)</span><b>${U.dinheiro(U.soma(ativas.map(x => x.mensalidade || 0)))}</b></div><div><span>Agendamentos em 30 dias</span><b>${U.soma(L.map(x => x.uso.agendamentos30))}</b></div></div>
+      <div class="filtros"><input type="search" id="dn-busca" placeholder="Buscar por nome, código, responsável ou cidade" value="${esc(DN.busca)}" aria-label="Buscar">
+        <select id="dn-filtro" aria-label="Situação"><option value="">Todas</option><option value="ativa"${DN.filtro === 'ativa' ? ' selected' : ''}>Ativas</option><option value="bloqueada"${DN.filtro === 'bloqueada' ? ' selected' : ''}>Bloqueadas</option></select></div>
+      ${l.length ? `<div class="lojas-grade">${l.map(x => `<article class="card loja${x.status === 'bloqueada' ? ' bloqueada' : ''}">
+          <div class="loja-topo"><div><h3>${esc(x.nome)}</h3><a class="loja-link" href="${esc(Api.linkLoja(x.slug))}" target="_blank" rel="noopener">/${esc(x.slug)}</a></div>
+            <span class="chip ${x.status === 'ativa' ? 'ok' : 'st-faltou'}">${x.status === 'ativa' ? 'Ativa' : 'Bloqueada'}</span></div>
+          ${x.status === 'bloqueada' && x.motivoBloqueio ? `<p class="aviso">${esc(x.motivoBloqueio)}</p>` : ''}
+          <p class="ajuda">Pacote <b>${esc(nomePacote(x.pacote))}</b>${x.mensalidade ? ` · ${U.dinheiro(x.mensalidade)}/mês${x.vencimentoDia ? ' (dia ' + x.vencimentoDia + ')' : ''}` : ''}${x.responsavel ? ` · ${esc(x.responsavel)}` : ''}${x.cidade ? ` · ${esc(x.cidade)}` : ''}</p>
+          <div class="mods">${Object.entries(U.MODULOS).map(([k, n]) => `<span class="mod ${x.modulos[k] ? 'on' : 'off'}" title="${esc(n)}">${x.modulos[k] ? '✓' : '✕'} ${esc(n.split(' (')[0].split(',')[0])}</span>`).join('')}</div>
+          <p class="uso">${x.uso.agendamentos30} agend. em 30 dias · ${x.uso.barbeiros} barbeiro(s) · ${x.uso.clientes} cliente(s)${x.uso.ultimoAgendamento ? ' · último ' + fmtCurta(x.uso.ultimoAgendamento.slice(0, 10)) : ''}</p>
+          <div class="det-acoes"><button class="btn btn-sm" type="button" data-dn="editar" data-id="${esc(x.id)}">Editar</button>
+            <button class="btn btn-sec btn-sm" type="button" data-dn="suporte" data-id="${esc(x.id)}">Suporte</button>
+            <button class="btn btn-sec btn-sm" type="button" data-dn="acesso" data-id="${esc(x.id)}">Acesso do admin</button>
+            <button class="btn btn-sec btn-sm" type="button" data-dn="copiar" data-id="${esc(x.id)}">Copiar link</button></div></article>`).join('')}</div>`
+      : `<p class="vazio">${L.length ? 'Nenhuma barbearia encontrada.' : 'Nenhuma barbearia ainda.'}</p>`}
+      <p class="ajuda">Aqui você vê só gestão e uso. Os dados dos clientes de cada barbearia (nomes, telefones, valores) ficam só no painel dela.</p>`;
+    $('#dn-busca').oninput = e => { DN.busca = e.target.value; const pos = e.target.selectionStart; renderDono(); const i = $('#dn-busca'); i.focus(); i.setSelectionRange(pos, pos); };
+    $('#dn-filtro').onchange = e => { DN.filtro = e.target.value; renderDono(); };
+    $('#dn-nova').onclick = () => modalLoja(null);
+    m.onclick = e => {
+      const b = e.target.closest('[data-dn]'); if (!b) return;
+      const x = DN.lojas.find(y => y.id === b.dataset.id);
+      if (b.dataset.dn === 'editar') modalLoja(x);
+      if (b.dataset.dn === 'suporte') modalSuporte(x);
+      if (b.dataset.dn === 'acesso') modalAcessoLoja(x);
+      if (b.dataset.dn === 'copiar') { const link = Api.linkLoja(x.slug); (navigator.clipboard ? navigator.clipboard.writeText(link) : Promise.reject()).then(() => toast('Link copiado: ' + link), () => toast(link)); }
+    };
+  }
+  const slugDe = t => String(t || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
+  function modalLoja(x) {
+    const l = x || { nome: '', slug: '', pacote: 'completo', modulos: Object.fromEntries(U.PACOTES.completo.modulos.map(k => [k, true])), status: 'ativa', responsavel: '', telefone: '', email: '', cidade: '', mensalidade: '', vencimentoDia: '', obs: '' };
+    modal({
+      titulo: x ? 'Editar barbearia' : 'Nova barbearia', largo: true, botao: x ? 'Salvar' : 'Cadastrar',
+      corpo: `<div class="campos">
+        <label>Nome da barbearia<input name="nome" maxlength="80" value="${esc(l.nome)}" required></label>
+        <label>Código / link<input name="slug" maxlength="40" autocapitalize="none" value="${esc(l.slug)}" placeholder="barbearia-do-ze" required></label>
+        <p class="ajuda full" id="lj-link"></p>
+        <label class="full">Pacote<select name="pacote">${Object.entries(U.PACOTES).map(([k, p]) => `<option value="${k}"${l.pacote === k ? ' selected' : ''}>${esc(p.nome)}</option>`).join('')}<option value="personalizado"${!U.PACOTES[l.pacote] ? ' selected' : ''}>Personalizado</option></select></label>
+        <fieldset class="full mods-edit"><legend>Módulos liberados <i>(agenda, serviços, barbeiros e site sempre fazem parte)</i></legend>
+          ${Object.entries(U.MODULOS).map(([k, n]) => `<label class="check"><input type="checkbox" name="mod_${k}"${l.modulos[k] ? ' checked' : ''}> ${esc(n)}</label>`).join('')}</fieldset>
+        <label>Situação<select name="status"><option value="ativa"${l.status === 'ativa' ? ' selected' : ''}>Ativa</option><option value="bloqueada"${l.status === 'bloqueada' ? ' selected' : ''}>Bloqueada (site e painel fora do ar)</option></select></label>
+        <label class="so-bloq">Motivo do bloqueio<input name="motivo" maxlength="200" value="${esc(l.motivoBloqueio || '')}" placeholder="Ex.: mensalidade atrasada"></label>
+        <label>Responsável<input name="responsavel" maxlength="80" value="${esc(l.responsavel)}"></label>
+        <label>WhatsApp do responsável<input name="telefone" type="tel" value="${esc(U.fone(l.telefone || ''))}"></label>
+        <label>E-mail<input name="email" type="email" maxlength="120" value="${esc(l.email)}"></label>
+        <label>Cidade<input name="cidade" maxlength="60" value="${esc(l.cidade || '')}"></label>
+        <label>Mensalidade que ela paga (R$)<input name="mensalidade" type="number" min="0" step="0.01" inputmode="decimal" value="${l.mensalidade || ''}"></label>
+        <label>Dia do vencimento<input name="venc" type="number" min="1" max="28" value="${l.vencimentoDia || ''}"></label>
+        <label class="full">Observações internas<textarea name="obs" rows="3" maxlength="1000">${esc(l.obs || '')}</textarea></label>
+        ${x ? '' : `<fieldset class="full"><legend>Acesso do administrador da barbearia</legend><div class="campos">
+          <label>Usuário<input name="usuario" maxlength="30" autocapitalize="none" autocomplete="off" required></label>
+          <label>Senha inicial<input name="senha" type="text" minlength="8" maxlength="100" autocomplete="off" required></label></div>
+          <p class="ajuda">Mande para o dono da barbearia por um canal seguro. Ele entra em <b>/código#admin</b>.</p></fieldset>`}
+      </div>`,
+      aoAbrir(f) {
+        let slugManual = !!x;
+        const link = () => { $('#lj-link', f).textContent = f.slug.value ? 'Link: ' + Api.linkLoja(f.slug.value) : ''; };
+        f.nome.addEventListener('input', () => { if (!slugManual) { f.slug.value = slugDe(f.nome.value); link(); } });
+        f.slug.addEventListener('input', () => { slugManual = true; f.slug.value = slugDe(f.slug.value) || f.slug.value.toLowerCase(); link(); });
+        f.pacote.addEventListener('change', () => { const p = U.PACOTES[f.pacote.value]; if (p) Object.keys(U.MODULOS).forEach(k => { f['mod_' + k].checked = p.modulos.includes(k); }); });
+        f.addEventListener('change', e => { if (e.target.name && e.target.name.startsWith('mod_')) { const sel = Object.keys(U.MODULOS).filter(k => f['mod_' + k].checked); const ig = Object.entries(U.PACOTES).find(([, p]) => p.modulos.length === sel.length && p.modulos.every(k => sel.includes(k))); f.pacote.value = ig ? ig[0] : 'personalizado'; } });
+        const bq = () => { $$('.so-bloq', f).forEach(el => (el.hidden = f.status.value !== 'bloqueada')); };
+        f.status.addEventListener('change', bq); bq();
+        f.telefone.addEventListener('input', () => { f.telefone.value = U.fone(f.telefone.value); });
+        link();
+      },
+      async aoEnviar(f) {
+        if (x && x.slug !== f.slug.value && !(await confirmar(`Mudar o link de /${x.slug} para /${f.slug.value}? O link antigo para de funcionar e quem salvou o site como app precisa abrir o novo.`, 'Mudar link', false))) return false;
+        const r = await Api.dono.salvar({
+          id: x ? x.id : undefined, nome: f.nome.value, slug: f.slug.value, pacote: f.pacote.value, status: f.status.value, motivoBloqueio: f.motivo.value,
+          modulos: Object.fromEntries(Object.keys(U.MODULOS).map(k => [k, f['mod_' + k].checked])),
+          responsavel: f.responsavel.value, telefone: U.soDigitos(f.telefone.value), email: f.email.value, cidade: f.cidade.value,
+          mensalidade: Number(f.mensalidade.value) || 0, vencimentoDia: Number(f.venc.value) || 0, obs: f.obs.value,
+          ...(x ? {} : { usuario: f.usuario.value, senha: f.senha.value }),
+        });
+        toast(x ? 'Barbearia salva.' : `Barbearia cadastrada: ${Api.linkLoja(r.slug)}`);
+        carregarDono();
+      },
+    });
+  }
+  function modalAcessoLoja(x) {
+    modal({
+      titulo: 'Acesso do administrador', botao: 'Redefinir acesso',
+      corpo: `<p class="mf-resumo"><b>${esc(x.nome)}</b><br>Usuário atual: <b>${esc(x.adminUsuario || '—')}</b></p>
+        <div class="campos"><label>Usuário<input name="usuario" maxlength="30" autocapitalize="none" autocomplete="off" value="${esc(x.adminUsuario || '')}" required></label>
+        <label>Nova senha<input name="senha" type="text" minlength="8" maxlength="100" autocomplete="off" required></label></div>
+        <p class="ajuda">Quem estiver conectado no painel dessa barbearia é desconectado. Fica registrado no histórico de suporte.</p>`,
+      async aoEnviar(f) { await Api.dono.acesso(x.id, { usuario: f.usuario.value, senha: f.senha.value }); toast('Acesso redefinido.'); carregarDono(); },
+    });
+  }
+  async function modalSuporte(x) {
+    let lista = [];
+    try { lista = await Api.dono.suporte(x.id); } catch (e) { if (e.auth) return loginDono(); return toast(e.message, 'erro'); }
+    const TIPOS = { duvida: 'Dúvida', problema: 'Problema', pedido: 'Pedido', cobranca: 'Cobrança', outro: 'Outro', sistema: 'Sistema' };
+    modal({
+      titulo: 'Suporte — ' + x.nome, largo: true, botao: 'Registrar',
+      corpo: `<div class="campos"><label>Tipo<select name="tipo">${Object.entries(TIPOS).filter(([k]) => k !== 'sistema').map(([k, n]) => `<option value="${k}">${n}</option>`).join('')}</select></label>
+        <label class="full">O que aconteceu / o que foi feito<textarea name="texto" rows="3" maxlength="2000" required></textarea></label></div>
+        <h4>Histórico</h4>${lista.length ? `<ul class="lista-ag hist">${lista.map(s => `<li><div><b>${fmtCurta(s.criadoEm.slice(0, 10))} · ${TIPOS[s.tipo] || esc(s.tipo)}</b><span>${esc(s.texto)}</span></div></li>`).join('')}</ul>` : '<p class="vazio">Nada registrado ainda.</p>'}`,
+      async aoEnviar(f) { await Api.dono.registrar(x.id, { tipo: f.tipo.value, texto: f.texto.value }); toast('Registrado.'); modalSuporte(x); },
+    });
+  }
+
   // ------------------------------------------------------------ rotas
   function rota() {
     app.removeEventListener('click', cliqueSite);
     $$('.modal-fundo').forEach(m => m.remove()); document.body.classList.remove('sem-rolagem');
     window.scrollTo(0, 0);
+    if (Api.ehDono) return abrirDono();
+    if (!Api.loja) return telaInicial();
+    if (location.hash === '#planos') { trocarManifesto('site'); return abrirPlanosSite(); }
     if (location.hash === '#admin') { trocarManifesto('admin'); abrirAdmin(); }
     else if (location.hash === '#conta') { trocarManifesto('site'); abrirConta(); }
     else if (location.hash === '#barbeiro') { trocarManifesto('barbeiro'); abrirBarbeiro(); }

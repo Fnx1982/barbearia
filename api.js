@@ -1,5 +1,5 @@
 // =====================================================================
-//  api.js — conversa com o Worker (backend).   versão 6
+//  api.js — conversa com o Worker (backend).   versão 7
 //  O endereço do Worker fica no config.js (API_URL).
 // =====================================================================
 (function () {
@@ -8,10 +8,26 @@
   const API = String(CFG.API_URL || (CFG.TRANSPORTE ? 'https://demo.local' : '')).replace(/\/+$/, '');
   const transporte = CFG.TRANSPORTE || ((url, init) => fetch(url, init));
 
+  // ---- qual barbearia? endereço /nome-da-barbearia (ou ?b=nome na prévia) ----
+  const RESERVADOS = ['dono', 'entrar'];
+  const seg = CFG.DEMO ? '' : (location.pathname.split('/').filter(Boolean)[0] || '').toLowerCase();
+  const qB = (new URLSearchParams(location.search).get('b') || '').toLowerCase();
+  const ehDono = seg === 'dono' || location.hash === '#dono';
+  let LOJA = /^[a-z0-9-]{3,40}$/.test(qB) ? qB : (/^[a-z0-9-]{3,40}$/.test(seg) && !RESERVADOS.includes(seg) ? seg : (CFG.DEMO && !ehDono ? (CFG.LOJA_PADRAO || 'demo') : ''));
+  if (CFG.DEMO && !qB && ehDono) LOJA = '';
+  try { if (LOJA) localStorage.setItem('barb_ultima_loja', LOJA); } catch (e) { /* sem storage */ }
+
   // ===== REGRAS COMPARTILHADAS — idênticas no site (api.js) e no Worker =====
 const FORMAS = { pix: 'Pix', dinheiro: 'Dinheiro', debito: 'Cartão de débito', credito: 'Cartão de crédito', outro: 'Outro' };
 const CATEGORIAS_DESPESA = ['Aluguel', 'Energia', 'Água', 'Internet e telefone', 'Produtos e estoque', 'Manutenção', 'Limpeza', 'Marketing', 'Impostos e taxas', 'Taxas de cartão', 'Salários e pró-labore', 'Equipamentos', 'Outros'];
 const CATEGORIAS_PRODUTO = { bebida: 'Bebida', produto: 'Produto de venda', insumo: 'Insumo (uso interno)', outro: 'Outro' };
+// módulos que o dono libera ou bloqueia por barbearia (agenda, serviços, barbeiros e site são sempre liberados)
+const MODULOS = { barbeiro: 'Área do barbeiro', clientes: 'Clientes (cadastro e histórico)', planos: 'Planos e mensalidades', estoque: 'Estoque e comanda', financeiro: 'Financeiro, comissões e relatórios', despesas: 'Despesas' };
+const PACOTES = {
+  basico: { nome: 'Básico', modulos: ['clientes'] },
+  profissional: { nome: 'Profissional', modulos: ['barbeiro', 'clientes', 'financeiro', 'despesas'] },
+  completo: { nome: 'Completo', modulos: ['barbeiro', 'clientes', 'planos', 'estoque', 'financeiro', 'despesas'] },
+};
 const CATEGORIAS_SERVICO = { cabelo: 'Cabelo', barba: 'Barba', cabelo_barba: 'Cabelo + barba', outro: 'Outro (não entra no plano)' };
 // lançamentos do barbeiro: crédito (+) aumenta o que ele tem a receber; débito (−) diminui
 const TIPOS_LANC = { pagamento: ['Pagamento', -1], vale: ['Vale / adiantamento', -1], desconto: ['Desconto / cobrança', -1], salario: ['Salário', 1], bonus: ['Bônus', 1] };
@@ -272,7 +288,7 @@ function montarMensagem(cfg, a, dataLonga) {
   const U = {
     toMin, soDigitos, fazServicos, limparUsuario, senhaFraca, somarDias, limitesMes, r2, soma,
     FORMAS, CATEGORIAS_DESPESA, CATEGORIAS_PRODUTO, CATEGORIAS_SERVICO, TIPOS_LANC, sinalLanc, pagDe, pctComissao, totalItens,
-    categoriaServico, consumoServico, coberturaPlano, limitePlano, cicloDe, addMeses, montarMensagem, MSG_PADRAO, geraComissao,
+    categoriaServico, consumoServico, coberturaPlano, limitePlano, cicloDe, addMeses, montarMensagem, MSG_PADRAO, geraComissao, MODULOS, PACOTES,
     toHora(m) { return String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0'); },
     iso(d) { return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); },
     hojeISO() { return U.iso(new Date()); },
@@ -294,20 +310,23 @@ function montarMensagem(cfg, a, dataLonga) {
   };
 
   // ------------------------------------------------------- sessões
-  const SESS = { adm: 'barb_sess_adm', barb: 'barb_sess_barb', cli: 'barb_sess_cli' };
+  // cada barbearia guarda os próprios logins (um login de uma não serve na outra)
+  const chaveSess = p => p === 'dono' ? 'barb_sess_dono' : `barb_sess_${p}:${LOJA}`;
   const memSess = {};
-  function lerSess(p) { try { const s = sessionStorage.getItem(SESS[p]) || localStorage.getItem(SESS[p]); if (s) return JSON.parse(s); } catch (e) { /* sem storage */ } return memSess[p] || null; }
+  function lerSess(p) { const k = chaveSess(p); try { const s = sessionStorage.getItem(k) || localStorage.getItem(k); if (s) return JSON.parse(s); } catch (e) { /* sem storage */ } return memSess[k] || null; }
   function gravarSess(p, v, lembrar) {
-    memSess[p] = v;
+    const k = chaveSess(p);
+    memSess[k] = v;
     try {
-      sessionStorage.removeItem(SESS[p]); localStorage.removeItem(SESS[p]);
-      if (v) (lembrar ? localStorage : sessionStorage).setItem(SESS[p], JSON.stringify(v));
+      sessionStorage.removeItem(k); localStorage.removeItem(k);
+      if (v) (lembrar ? localStorage : sessionStorage).setItem(k, JSON.stringify(v));
     } catch (e) { /* sem storage */ }
   }
 
   async function req(metodo, caminho, corpo, papel, extra = {}) {
     if (!API) throw new Error('Site sem servidor configurado: preencha API_URL no config.js.');
     const h = {};
+    if (LOJA && papel !== 'dono') h['X-Barbearia'] = LOJA;
     if (papel) { const s = lerSess(papel); h.Authorization = 'Bearer ' + (s ? s.token : ''); }
     let body;
     if (extra.arquivo) { body = extra.arquivo; h['Content-Type'] = extra.arquivo.type || 'application/octet-stream'; h['X-Nome-Arquivo'] = encodeURIComponent(extra.arquivo.name || 'arquivo'); }
@@ -318,7 +337,7 @@ function montarMensagem(cfg, a, dataLonga) {
     if (extra.blob && r.ok) return r.blob();
     const j = await r.json().catch(() => ({}));
     if (r.status === 401 && papel) { gravarSess(papel, null); const e = new Error(j.erro || 'Sessão expirada.'); e.auth = true; throw e; }
-    if (!r.ok) throw new Error(j.erro || 'Erro ' + r.status);
+    if (!r.ok) { const e = new Error(j.erro || 'Erro ' + r.status); e.status = r.status; throw e; }
     return j;
   }
   const adm = (m, c, b, x) => req(m, c, b, 'adm', x);
@@ -330,6 +349,20 @@ function montarMensagem(cfg, a, dataLonga) {
   window.horariosLivres = horariosLivres;
   window.Api = {
     demo: !!CFG.DEMO,
+    loja: LOJA,
+    get ehDono() { return seg === 'dono' || location.hash === '#dono'; },
+    linkLoja: (slug, hash = '') => CFG.DEMO ? location.pathname + '?b=' + encodeURIComponent(slug) + hash : location.origin + '/' + slug + hash,
+    ultimaLoja() { try { return localStorage.getItem('barb_ultima_loja') || ''; } catch (e) { return ''; } },
+    dono: {
+      async login(senha) { const r = await req('POST', '/api/dono/login', { senha }); gravarSess('dono', { token: r.token }, false); return r; },
+      sessao: () => lerSess('dono'),
+      sair: () => gravarSess('dono', null),
+      lojas: () => req('GET', '/api/dono/lojas', null, 'dono'),
+      salvar: l => req('POST', '/api/dono/lojas', l, 'dono'),
+      acesso: (id, d) => req('POST', `/api/dono/lojas/${encodeURIComponent(id)}/acesso`, d, 'dono'),
+      suporte: id => req('GET', `/api/dono/lojas/${encodeURIComponent(id)}/suporte`, null, 'dono'),
+      registrar: (id, d) => req('POST', `/api/dono/lojas/${encodeURIComponent(id)}/suporte`, d, 'dono'),
+    },
     publico: () => req('GET', '/api/publico'),
     ocupados: data => req('GET', '/api/ocupados?data=' + encodeURIComponent(data)),
     agendar: d => req('POST', '/api/agendamentos', d, lerSess('cli') ? 'cli' : null),
