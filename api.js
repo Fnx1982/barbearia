@@ -1,5 +1,5 @@
 // =====================================================================
-//  api.js — conversa com o Worker (backend).   versão 4
+//  api.js — conversa com o Worker (backend).   versão 6
 //  O endereço do Worker fica no config.js (API_URL).
 // =====================================================================
 (function () {
@@ -12,6 +12,10 @@
 const FORMAS = { pix: 'Pix', dinheiro: 'Dinheiro', debito: 'Cartão de débito', credito: 'Cartão de crédito', outro: 'Outro' };
 const CATEGORIAS_DESPESA = ['Aluguel', 'Energia', 'Água', 'Internet e telefone', 'Produtos e estoque', 'Manutenção', 'Limpeza', 'Marketing', 'Impostos e taxas', 'Taxas de cartão', 'Salários e pró-labore', 'Equipamentos', 'Outros'];
 const CATEGORIAS_PRODUTO = { bebida: 'Bebida', produto: 'Produto de venda', insumo: 'Insumo (uso interno)', outro: 'Outro' };
+const CATEGORIAS_SERVICO = { cabelo: 'Cabelo', barba: 'Barba', cabelo_barba: 'Cabelo + barba', outro: 'Outro (não entra no plano)' };
+// lançamentos do barbeiro: crédito (+) aumenta o que ele tem a receber; débito (−) diminui
+const TIPOS_LANC = { pagamento: ['Pagamento', -1], vale: ['Vale / adiantamento', -1], desconto: ['Desconto / cobrança', -1], salario: ['Salário', 1], bonus: ['Bônus', 1] };
+const sinalLanc = t => (TIPOS_LANC[t] || TIPOS_LANC.pagamento)[1];
 function toMin(h) { if (!h) return 0; const [a, b] = String(h).split(':').map(Number); return a * 60 + (b || 0); }
 function soDigitos(s) { return String(s || '').replace(/\D/g, ''); }
 function ehData(s) { return typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s); }
@@ -31,7 +35,6 @@ function horariosLivres(o) {
   const doBarb = bloqueios.filter(x => (!x.barbeiroId || x.barbeiroId === b.id) && x.data <= data && (x.dataFim || x.data) >= data);
   if (doBarb.some(x => x.diaInteiro)) return [];
   const ocup = [];
-  if (h.pausaInicio && h.pausaFim) ocup.push([toMin(h.pausaInicio), toMin(h.pausaFim)]);
   doBarb.forEach(x => ocup.push([toMin(x.inicio), toMin(x.fim)]));
   ocupados.filter(x => x.barbeiroId === b.id).forEach(x => ocup.push([x.inicio, x.fim]));
   const passo = Number(config.grade) || 15;
@@ -46,8 +49,8 @@ function horariosLivres(o) {
 }
 
 function montarAgendamento(D, d, admin, hoje, agoraMin) {
-  const nome = String(d.clienteNome || '').trim().slice(0, 80);
-  const tel = soDigitos(d.clienteTelefone).slice(0, 13);
+  const nome = String(D.cliente ? D.cliente.nome : d.clienteNome || '').trim().slice(0, 80);
+  const tel = soDigitos(D.cliente ? D.cliente.telefone : d.clienteTelefone).slice(0, 13);
   if (nome.length < 2) throw new Error('Informe o nome do cliente.');
   if (tel.length < 10) throw new Error('Informe um telefone com DDD.');
   if (!ehData(d.data)) throw new Error('Data inválida.');
@@ -55,7 +58,9 @@ function montarAgendamento(D, d, admin, hoje, agoraMin) {
   const servs = ids.map(id => D.servicos.find(s => s.id === id && s.ativo)).filter(Boolean);
   if (!servs.length || servs.length !== ids.length) throw new Error('Serviço indisponível. Atualize a página.');
   const dur = servs.reduce((a, s) => a + Number(s.duracao), 0);
-  const total = soma(servs.map(s => s.preco));
+  const cob = D.cobertura || { cobertos: [] };
+  const total = soma(servs.filter(s => !cob.cobertos.includes(s.id)).map(s => s.preco));
+  const valorRef = soma(servs.filter(s => cob.cobertos.includes(s.id)).map(s => s.preco));
   const inicio = Number(d.inicio);
   if (!Number.isInteger(inicio)) throw new Error('Horário inválido.');
   if (!admin && d.data > somarDias(hoje, (Number(D.config.diasAFrente) || 30) - 1)) throw new Error('Data fora do período de agendamento.');
@@ -75,7 +80,9 @@ function montarAgendamento(D, d, admin, hoje, agoraMin) {
     duracao: dur, total, clienteNome: nome, clienteTelefone: tel,
     obs: String(d.obs || '').trim().slice(0, 300), status: 'confirmado',
     origem: admin ? 'balcao' : 'site', criadoEm: new Date().toISOString(),
-    conferido: false, anexos: [], obsInterna: '',
+    conferido: false, anexos: [], obsInterna: '', itens: [],
+    clienteId: D.cliente ? D.cliente.id : '',
+    plano: cob.cobertos.length ? { assinaturaId: cob.assinaturaId, planoNome: cob.planoNome, cobertos: cob.cobertos, consumo: cob.consumo, valorReferencia: valorRef } : null,
   };
 }
 
@@ -92,8 +99,18 @@ function checarFinalizar(a, por, hoje) {
 function totalItens(a) { return soma((a.itens || []).map(i => i.preco * i.qtd)); }
 function calcPagamento(a, pct, valorServico, forma, obs, por, quando) {
   const vs = Math.max(0, r2(valorServico)), vi = totalItens(a);
-  const cs = r2(vs * pct / 100), ci = soma((a.itens || []).map(i => i.preco * i.qtd * (Number(i.comissao) || 0) / 100));
-  return { forma, valorServico: vs, valorItens: vi, valor: r2(vs + vi), comissaoPct: pct, comissaoServico: cs, comissaoItens: ci, comissaoValor: r2(cs + ci), obs, finalizadoEm: quando, finalizadoPor: por };
+  const ref = a.plano ? r2(a.plano.valorReferencia) : 0; // serviço coberto pelo plano: comissão sobre o valor de tabela
+  const cs = r2((vs + ref) * pct / 100), ci = soma((a.itens || []).map(i => i.preco * i.qtd * (Number(i.comissao) || 0) / 100));
+  return { forma, valorServico: vs, valorItens: vi, valor: r2(vs + vi), valorPlano: ref, desconto: Math.max(0, r2(Number(a.total) - vs)), comissaoPct: pct, comissaoServico: cs, comissaoItens: ci, comissaoValor: r2(cs + ci), obs, finalizadoEm: quando, finalizadoPor: por };
+}
+// barbeiro não pode cobrar acima da tabela (inflaria a comissão) e desconto exige motivo
+function checarValorBarbeiro(a, d) {
+  const bruto = d.valorServico !== undefined ? d.valorServico : d.valor;
+  if (bruto === '' || bruto === undefined || bruto === null) return;
+  const v = r2(bruto), t = r2(a.total);
+  if (!(v >= 0)) throw new Error('Valor inválido.');
+  if (v > t) throw new Error('Valor acima da tabela (R$ ' + t.toFixed(2).replace('.', ',') + '). Serviço extra vai na comanda; outros acertos, peça à gerência.');
+  if (v < t && String(d.obs || '').trim().length < 3) throw new Error('Deu desconto? Escreva o motivo na observação.');
 }
 function aplicarFinalizacao(a, b, d, por) {
   const bruto = d.valorServico !== undefined ? d.valorServico : d.valor;
@@ -125,9 +142,10 @@ function mudarStatus(a, status) {
   if (status !== 'concluido') { delete n.pagamento; n.conferido = false; }
   return n;
 }
+function geraComissao(p) { return p.geraComissao === undefined ? Number(p.comissao) > 0 : !!p.geraComissao; }
 function novoItem(p, qtd) {
   const q = Math.max(1, Math.min(99, parseInt(qtd, 10) || 1));
-  return { id: novoId(), produtoId: p.id, nome: p.nome, categoria: p.categoria || 'outro', qtd: q, preco: r2(p.preco), custo: r2(p.custo || 0), comissao: Math.max(0, Math.min(100, Number(p.comissao) || 0)) };
+  return { id: novoId(), produtoId: p.id, nome: p.nome, categoria: p.categoria || 'outro', qtd: q, preco: r2(p.preco), custo: r2(p.custo || 0), comissao: geraComissao(p) ? Math.max(0, Math.min(100, Number(p.comissao) || 0)) : 0 };
 }
 // pagamento do atendimento (atendimentos antigos, concluídos sem pagamento, usam o valor de tabela)
 function pagDe(a, b) {
@@ -135,7 +153,7 @@ function pagDe(a, b) {
   const pct = pctComissao(b);
   return { forma: 'outro', valor: r2(a.total), comissaoPct: pct, comissaoValor: r2(a.total * pct / 100), obs: '', semRegistro: true };
 }
-// linhas: [{barbeiroId, comissaoValor|null, total}] concluídos ANTES do mês; pags: [{barbeiroId, valor}] pagos ANTES do mês
+// linhas: [{barbeiroId, comissaoValor|null, total}] concluídos ANTES do mês; pags: [{barbeiroId, valor, tipo}] lançados ANTES do mês
 function acumularAnteriores(linhas, pags, barbeiros) {
   const m = {};
   const pega = id => (m[id] = m[id] || { comissoes: 0, pagos: 0 });
@@ -144,7 +162,7 @@ function acumularAnteriores(linhas, pags, barbeiros) {
     const c = l.comissaoValor === null || l.comissaoValor === undefined ? r2(Number(l.total) * pctComissao(b) / 100) : Number(l.comissaoValor);
     pega(l.barbeiroId).comissoes += c;
   });
-  pags.forEach(p => { pega(p.barbeiroId).pagos += Number(p.valor) || 0; });
+  pags.forEach(p => { pega(p.barbeiroId).pagos -= sinalLanc(p.tipo) * (Number(p.valor) || 0); }); // salário/bônus entram como crédito
   return m;
 }
 function resumoFinanceiro(barbeiros, ags, pags, ant) {
@@ -156,15 +174,18 @@ function resumoFinanceiro(barbeiros, ags, pags, ant) {
     const pg = meus.map(a => pagDe(a, b));
     const produzido = soma(pg.map(p => p.valor));
     const comissao = soma(pg.map(p => p.comissaoValor));
-    const pago = soma(pags.filter(p => p.barbeiroId === id).map(p => p.valor));
+    const meusL = pags.filter(p => p.barbeiroId === id);
+    const pago = soma(meusL.filter(p => sinalLanc(p.tipo) < 0).map(p => p.valor));
+    const creditos = soma(meusL.filter(p => sinalLanc(p.tipo) > 0).map(p => p.valor));
     const anterior = r2(((ant[id] || {}).comissoes || 0) - ((ant[id] || {}).pagos || 0));
     const nome = b ? b.nome : ((meus[0] || {}).barbeiroNome || (pags.find(p => p.barbeiroId === id) || {}).barbeiroNome || 'Barbeiro excluído');
     return {
       barbeiroId: id, nome, comissaoPct: b ? pctComissao(b) : null, atendimentos: meus.length,
       faltas: ags.filter(a => a.barbeiroId === id && a.status === 'faltou').length,
-      produzido, comissao, casa: r2(produzido - comissao), pago, anterior, aPagar: r2(anterior + comissao - pago),
+      salarioFixo: b ? r2(b.salarioFixo || 0) : 0,
+      produzido, comissao, casa: r2(produzido - comissao), pago, creditos, anterior, aPagar: r2(anterior + comissao + creditos - pago),
     };
-  }).filter(r => r.atendimentos || r.pago || r.anterior || barbeiros.some(b => b.id === r.barbeiroId && b.ativo))
+  }).filter(r => r.atendimentos || r.pago || r.creditos || r.anterior || barbeiros.some(b => b.id === r.barbeiroId && b.ativo))
     .sort((x, y) => y.produzido - x.produzido);
 }
 // --- segurança de login: bloqueio progressivo por tentativas erradas ---
@@ -193,13 +214,65 @@ function senhaFraca(s) {
   if (/^(\d)\1+$/.test(s) || ['123456', '1234567', '12345678', '654321', '000000', '111111', 'senha123', 'abc123', 'qwerty'].includes(s.toLowerCase())) return 'Senha fácil demais. Evite sequências e números repetidos.';
   return '';
 }
+// --- planos / mensalidades ---
+function categoriaServico(s) {
+  if (s && CATEGORIAS_SERVICO[s.categoria]) return s.categoria;
+  const n = String((s && s.nome) || '').toLowerCase(), b = /barba/.test(n), c = /(corte|cabelo)/.test(n);
+  return b && c ? 'cabelo_barba' : b ? 'barba' : c ? 'cabelo' : 'outro';
+}
+function consumoServico(s) { const c = categoriaServico(s); return { cabelo: c === 'cabelo' || c === 'cabelo_barba' ? 1 : 0, barba: c === 'barba' || c === 'cabelo_barba' ? 1 : 0 }; }
+function addMeses(iso, n) {
+  const [y, m, d] = iso.split('-').map(Number);
+  const alvo = new Date(Date.UTC(y, m - 1 + n, 1)), ult = new Date(Date.UTC(alvo.getUTCFullYear(), alvo.getUTCMonth() + 1, 0)).getUTCDate();
+  return `${alvo.getUTCFullYear()}-${String(alvo.getUTCMonth() + 1).padStart(2, '0')}-${String(Math.min(d, ult)).padStart(2, '0')}`;
+}
+// ciclo mensal (contado a partir do dia de início do plano) que contém a data
+function cicloDe(inicio, data) {
+  if (!ehData(inicio) || !ehData(data) || data < inicio) return null;
+  const [y0, m0] = inicio.split('-').map(Number), [y1, m1] = data.split('-').map(Number);
+  let k = Math.max(0, (y1 - y0) * 12 + (m1 - m0) - 1);
+  while (addMeses(inicio, k + 1) <= data) k++;
+  return { n: k, ini: addMeses(inicio, k), fim: somarDias(addMeses(inicio, k + 1), -1) };
+}
+function limitePlano(plano, k) { const c = (plano && plano.creditos) || {}; return c[k + 'Ilimitado'] ? Infinity : Math.max(0, parseInt(c[k], 10) || 0); }
+// quais serviços o plano cobre, dado o que já foi usado no ciclo ({cabelo, barba})
+function coberturaPlano(plano, servicos, usado) {
+  const resta = { cabelo: limitePlano(plano, 'cabelo') - (usado.cabelo || 0), barba: limitePlano(plano, 'barba') - (usado.barba || 0) };
+  const cobertos = [], consumo = { cabelo: 0, barba: 0 };
+  for (const s of servicos) {
+    const c = consumoServico(s);
+    if (!c.cabelo && !c.barba) continue;
+    if (c.cabelo <= resta.cabelo && c.barba <= resta.barba) {
+      cobertos.push(s.id); resta.cabelo -= c.cabelo; resta.barba -= c.barba; consumo.cabelo += c.cabelo; consumo.barba += c.barba;
+    }
+  }
+  return { cobertos, consumo, resta };
+}
+// o plano vale para essa data? (cancelado, mensal não renovado ou mensalidade atrasada não valem)
+function situacaoAssinatura(as, data, hoje, cobrancas, tolerancia) {
+  if (!as || as.status !== 'ativa') return { ok: false, motivo: 'Plano cancelado.' };
+  const c = cicloDe(as.inicio, data);
+  if (!c) return { ok: false, motivo: 'O plano começa em ' + as.inicio.split('-').reverse().join('/') + '.' };
+  if (as.cobranca === 'mensal' && data > (as.pagoAte || '')) return { ok: false, motivo: 'A mensalidade desse período ainda não foi paga.' };
+  const atraso = (cobrancas || []).find(x => x.assinaturaId === as.id && x.status === 'pendente' && somarDias(x.vencimento, Number(tolerancia) || 0) < hoje);
+  if (atraso) return { ok: false, motivo: 'Mensalidade em atraso desde ' + atraso.vencimento.split('-').reverse().join('/') + '.' };
+  return { ok: true, ciclo: c };
+}
+const MSG_PADRAO = 'Olá, {nome}! Seu horário na {barbearia} está confirmado.\n\n📅 {data} às {hora}\n✂️ {servico} com {barbeiro}\n📍 {endereco}\n{mapa}\n\nSe precisar remarcar, é só responder esta mensagem.';
+function montarMensagem(cfg, a, dataLonga) {
+  const mapa = cfg.mapa || (cfg.endereco ? 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(cfg.endereco) : '');
+  const hh = m => String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0');
+  const vals = { nome: String(a.clienteNome || '').split(' ')[0], barbearia: cfg.nome || '', data: dataLonga || a.data.split('-').reverse().join('/'), hora: hh(a.inicio), servico: a.servicosNome, barbeiro: a.barbeiroNome, endereco: cfg.endereco || '', mapa };
+  return String(cfg.msgConfirmacao || MSG_PADRAO).replace(/\{(\w+)\}/g, (x, k) => (k in vals ? vals[k] : x)).replace(/\n{3,}/g, '\n\n').trim();
+}
 // ===== fim das regras compartilhadas =====
 
 
   // ------------------------------------------------------- utilidades
   const U = {
     toMin, soDigitos, fazServicos, limparUsuario, senhaFraca, somarDias, limitesMes, r2, soma,
-    FORMAS, CATEGORIAS_DESPESA, CATEGORIAS_PRODUTO, pagDe, pctComissao, totalItens,
+    FORMAS, CATEGORIAS_DESPESA, CATEGORIAS_PRODUTO, CATEGORIAS_SERVICO, TIPOS_LANC, sinalLanc, pagDe, pctComissao, totalItens,
+    categoriaServico, consumoServico, coberturaPlano, limitePlano, cicloDe, addMeses, montarMensagem, MSG_PADRAO, geraComissao,
     toHora(m) { return String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0'); },
     iso(d) { return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); },
     hojeISO() { return U.iso(new Date()); },
@@ -221,7 +294,7 @@ function senhaFraca(s) {
   };
 
   // ------------------------------------------------------- sessões
-  const SESS = { adm: 'barb_sess_adm', barb: 'barb_sess_barb' };
+  const SESS = { adm: 'barb_sess_adm', barb: 'barb_sess_barb', cli: 'barb_sess_cli' };
   const memSess = {};
   function lerSess(p) { try { const s = sessionStorage.getItem(SESS[p]) || localStorage.getItem(SESS[p]); if (s) return JSON.parse(s); } catch (e) { /* sem storage */ } return memSess[p] || null; }
   function gravarSess(p, v, lembrar) {
@@ -250,6 +323,7 @@ function senhaFraca(s) {
   }
   const adm = (m, c, b, x) => req(m, c, b, 'adm', x);
   const brb = (m, c, b, x) => req(m, c, b, 'barb', x);
+  const cli = (m, c, b, x) => req(m, c, b, 'cli', x);
   const qs = o => Object.entries(o).filter(([, v]) => v !== undefined && v !== '').map(([k, v]) => k + '=' + encodeURIComponent(v)).join('&');
 
   window.U = U;
@@ -258,7 +332,21 @@ function senhaFraca(s) {
     demo: !!CFG.DEMO,
     publico: () => req('GET', '/api/publico'),
     ocupados: data => req('GET', '/api/ocupados?data=' + encodeURIComponent(data)),
-    agendar: d => req('POST', '/api/agendamentos', d),
+    agendar: d => req('POST', '/api/agendamentos', d, lerSess('cli') ? 'cli' : null),
+
+    // ---------- cliente (entra com código no e-mail) ----------
+    cliente: {
+      pedirCodigo: (email, turnstile) => req('POST', '/api/cliente/codigo', { email, turnstile }),
+      async verificar(d) {
+        const r = await req('POST', '/api/cliente/verificar', d);
+        if (r.token) gravarSess('cli', { token: r.token, id: r.cliente.id, nome: r.cliente.nome, email: r.cliente.email, telefone: r.cliente.telefone }, true);
+        return r;
+      },
+      eu: () => cli('GET', '/api/cliente/eu'),
+      salvar: d => cli('PATCH', '/api/cliente/eu', d).then(c => { const s = lerSess('cli'); if (s) gravarSess('cli', { ...s, nome: c.nome, telefone: c.telefone }, true); return c; }),
+      plano: data => cli('GET', '/api/cliente/plano?data=' + encodeURIComponent(data)),
+      cancelar: id => cli('POST', `/api/cliente/agendamentos/${id}/cancelar`),
+    },
 
     sessao: p => lerSess(p),
     sair: p => gravarSess(p, null),
@@ -275,6 +363,7 @@ function senhaFraca(s) {
       criar: d => brb('POST', '/api/barbeiro/agendamentos', d),
       finalizar: (id, d) => brb('POST', `/api/barbeiro/agendamentos/${id}/finalizar`, d),
       status: (id, status) => brb('PATCH', `/api/barbeiro/agendamentos/${id}`, { status }),
+      avisado: id => brb('PATCH', `/api/barbeiro/agendamentos/${id}`, { avisado: true }),
       excluir: id => brb('DELETE', `/api/barbeiro/agendamentos/${id}`),
       addItem: (id, d) => brb('POST', `/api/barbeiro/agendamentos/${id}/itens`, d),
       remItem: (id, itemId) => brb('DELETE', `/api/barbeiro/agendamentos/${id}/itens/${itemId}`),
@@ -317,6 +406,18 @@ function senhaFraca(s) {
       excluirBarbeiro: id => adm('DELETE', '/api/admin/barbeiros/' + id),
       salvarBloqueio: b => adm('POST', '/api/admin/bloqueios', b),
       excluirBloqueio: id => adm('DELETE', '/api/admin/bloqueios/' + id),
+      clientes: () => adm('GET', '/api/admin/clientes'),
+      cliente: id => adm('GET', '/api/admin/clientes/' + encodeURIComponent(id)),
+      salvarCliente: c => adm('POST', '/api/admin/clientes', c),
+      excluirCliente: id => adm('DELETE', '/api/admin/clientes/' + encodeURIComponent(id)),
+      salvarPlano: p => adm('POST', '/api/admin/planos', p),
+      excluirPlano: id => adm('DELETE', '/api/admin/planos/' + id),
+      assinar: d => adm('POST', '/api/admin/assinaturas', d),
+      cancelarAssinatura: id => adm('POST', `/api/admin/assinaturas/${id}/cancelar`),
+      renovar: (id, d) => adm('POST', `/api/admin/assinaturas/${id}/renovar`, d),
+      cobrancas: (de, ate) => adm('GET', `/api/admin/cobrancas?${qs({ de, ate })}`),
+      pagarCobranca: (id, d) => adm('POST', `/api/admin/cobrancas/${encodeURIComponent(id)}/pagar`, d),
+      estornarCobranca: id => adm('POST', `/api/admin/cobrancas/${encodeURIComponent(id)}/estornar`),
       resetarDemo: () => { if (CFG.resetarDemo) CFG.resetarDemo(); },
     },
   };

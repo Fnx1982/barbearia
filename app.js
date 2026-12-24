@@ -1,5 +1,5 @@
 // =====================================================================
-//  app.js — site do cliente, área do barbeiro (#barbeiro) e painel (#admin)   versão 4
+//  app.js — site do cliente, área do barbeiro (#barbeiro) e painel (#admin)   versão 6
 // =====================================================================
 {
   'use strict';
@@ -107,13 +107,76 @@
 
   // =========================================================== SITE
   let PUB = null;
-  const R = { serv: [], barb: '', data: null, ini: null, nome: '', tel: '', obs: '', cache: {}, enviando: false, feito: null };
+  const TS_CHAVE = (window.APP_CONFIG || {}).TURNSTILE_SITEKEY || '';
+  if (TS_CHAVE) { const sc = document.createElement('script'); sc.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit'; sc.async = true; sc.onload = () => { if ($('#ts-widget')) renderReserva(); }; document.head.appendChild(sc); }
+  document.addEventListener('click', e => { if (e.target.closest('[data-recarregar]')) location.reload(); });
+  const R = { ts: '', serv: [], barb: '', data: null, ini: null, obs: '', cache: {}, enviando: false, feito: null };
+  // login do cliente: e-mail → código de 6 dígitos → (1ª vez) nome e WhatsApp
+  const L = { etapa: 'email', email: '', codigo: '', nome: '', tel: '', ocupado: false, demo: '', planos: {} };
+  const cliSess = () => Api.sessao('cli');
+  const mapaDe = c => c.mapa || (c.endereco ? 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(c.endereco) : '');
+  function botaoWhats(c) {
+    if (!c.whatsapp) return '';
+    return `<a class="whats-flutuante" href="${esc(waLink(c.whatsapp, 'Olá! Vim pelo site da ' + c.nome + '.'))}" target="_blank" rel="noopener" aria-label="Conversar no WhatsApp">
+      <svg viewBox="0 0 32 32" aria-hidden="true"><path fill="currentColor" d="M16 3a13 13 0 0 0-11.2 19.6L3 29l6.6-1.7A13 13 0 1 0 16 3zm0 23.7c-2 0-4-.5-5.7-1.6l-.4-.2-3.9 1 1-3.8-.3-.4A10.7 10.7 0 1 1 16 26.7zm5.9-8c-.3-.2-1.9-1-2.2-1-.3-.1-.5-.2-.7.2l-1 1.2c-.2.2-.4.2-.7.1a8.7 8.7 0 0 1-4.3-3.8c-.3-.6.3-.5.9-1.7.1-.2 0-.4 0-.6l-1-2.4c-.3-.6-.5-.5-.7-.5h-.6c-.2 0-.6.1-.9.4-.3.3-1.2 1.2-1.2 2.9s1.2 3.4 1.4 3.6c.2.2 2.4 3.7 5.9 5.2 2.2.9 3 1 4.1.8.7-.1 1.9-.8 2.2-1.5.3-.7.3-1.4.2-1.5-.1-.2-.3-.3-.6-.4z"/></svg><span>WhatsApp</span></a>`;
+  }
+  function htmlLogin(ctx) {
+    const demo = L.demo ? `<p class="aviso-demo">Demonstração: o código enviado seria <b>${esc(L.demo)}</b></p>` : '';
+    if (L.etapa === 'email') return `<div class="login-cli" data-ctx="${ctx}">
+      <p class="ajuda">Para agendar, confirme seu e-mail. Mandamos um código de 6 dígitos — sem senha para decorar.</p>
+      <div class="linha-in"><label class="grow">Seu e-mail<input name="l_email" type="email" inputmode="email" autocomplete="email" maxlength="120" value="${esc(L.email)}" placeholder="voce@email.com"></label>
+      <button type="button" class="btn" data-l="pedir"${L.ocupado ? ' disabled' : ''}>${L.ocupado ? 'Enviando…' : 'Receber código'}</button></div>
+      ${TS_CHAVE ? `<div class="ts">${R.ts ? '<p class="ajuda">Verificação anti-robô concluída ✓</p>' : '<div id="ts-widget"></div>'}</div>` : ''}</div>`;
+    if (L.etapa === 'codigo') return `<div class="login-cli" data-ctx="${ctx}">
+      <p class="ajuda">Enviamos o código para <b>${esc(L.email)}</b>. Confira também o spam.</p>${demo}
+      <div class="linha-in"><label class="grow">Código<input name="l_codigo" inputmode="numeric" autocomplete="one-time-code" maxlength="6" class="codigo-in" value="${esc(L.codigo)}" placeholder="000000"></label>
+      <button type="button" class="btn" data-l="verificar"${L.ocupado ? ' disabled' : ''}>${L.ocupado ? 'Conferindo…' : 'Entrar'}</button></div>
+      <button type="button" class="link" data-l="trocar">Usar outro e-mail</button></div>`;
+    return `<div class="login-cli" data-ctx="${ctx}">
+      <p class="ajuda">E-mail confirmado. Primeira vez por aqui? Complete seu cadastro:</p>
+      <div class="campos"><label>Nome completo<input name="l_nome" autocomplete="name" maxlength="80" value="${esc(L.nome)}"></label>
+      <label>WhatsApp<input name="l_tel" type="tel" inputmode="tel" autocomplete="tel" placeholder="(00) 00000-0000" value="${esc(L.tel)}"></label></div>
+      <button type="button" class="btn" data-l="cadastrar"${L.ocupado ? ' disabled' : ''}>${L.ocupado ? 'Salvando…' : 'Concluir cadastro'}</button></div>`;
+  }
+  // trata os botões do login (no agendamento e na página Minha conta)
+  async function acaoLogin(acao, raiz, depois) {
+    const v = n => { const i = $(`[name=${n}]`, raiz); return i ? i.value.trim() : ''; };
+    if (acao === 'trocar') { Object.assign(L, { etapa: 'email', codigo: '', demo: '' }); return depois(); }
+    try {
+      if (acao === 'pedir') {
+        L.email = v('l_email').toLowerCase();
+        if (!/^[^\s@]+@[^\s@]+\.[a-z]{2,}$/.test(L.email)) { toast('Digite um e-mail válido.', 'erro'); return; }
+        if (TS_CHAVE && !R.ts) { toast('Confirme a verificação anti-robô.', 'erro'); return; }
+        L.ocupado = true; depois();
+        const r = await Api.cliente.pedirCodigo(L.email, R.ts); R.ts = '';
+        Object.assign(L, { etapa: 'codigo', codigo: '', demo: r.demoCodigo || '' });
+        toast('Código enviado para ' + L.email);
+      } else {
+        if (acao === 'verificar') L.codigo = U.soDigitos(v('l_codigo'));
+        if (acao === 'cadastrar') {
+          L.nome = v('l_nome'); L.tel = U.soDigitos(v('l_tel'));
+          if (L.nome.length < 2) { toast('Informe seu nome.', 'erro'); return; }
+          if (L.tel.length < 10) { toast('Informe o WhatsApp com DDD.', 'erro'); return; }
+        }
+        if (L.codigo.length !== 6) { toast('O código tem 6 números.', 'erro'); return; }
+        L.ocupado = true; depois();
+        const r = await Api.cliente.verificar({ email: L.email, codigo: L.codigo, ...(acao === 'cadastrar' ? { nome: L.nome, telefone: L.tel } : {}) });
+        if (r.precisaCadastro) L.etapa = 'cadastro';
+        else { Object.assign(L, { etapa: 'email', codigo: '', demo: '', planos: {} }); toast('Olá, ' + r.cliente.nome.split(' ')[0] + '!'); }
+      }
+    } catch (e) {
+      toast(e.message, 'erro');
+      if (/novo código|expirou|Peça/.test(e.message)) Object.assign(L, { etapa: 'email', codigo: '' });
+    } finally { L.ocupado = false; }
+    depois();
+  }
+  function sairCliente() { Api.sair('cli'); L.planos = {}; toast('Você saiu da sua conta.'); }
 
   async function abrirSite() {
     app.innerHTML = '<p class="carregando">Carregando…</p>';
     try { PUB = await Api.publico(); }
     catch (e) {
-      app.innerHTML = `<div class="erro-geral"><h1>Não foi possível carregar</h1><p>${esc(e.message)}</p><button class="btn" onclick="location.reload()">Tentar de novo</button></div>`;
+      app.innerHTML = `<div class="erro-geral"><h1>Não foi possível carregar</h1><p>${esc(e.message)}</p><button class="btn" type="button" data-recarregar>Tentar de novo</button></div>`;
       return;
     }
     aplicarMarca(PUB.config, false);
@@ -134,12 +197,12 @@
     const agora = U.agoraMin();
     const status = !hoje ? 'Fechado hoje' : agora < hoje[0] ? `Abre hoje às ${U.toHora(hoje[0])}` : agora < hoje[1] ? `Aberto agora · até ${U.toHora(hoje[1])}` : 'Encerrado por hoje';
     const aberto = hoje && agora >= hoje[0] && agora < hoje[1];
-    const mapa = c.mapa || (c.endereco ? 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(c.endereco) : '');
+    const mapa = mapaDe(c);
     const horarios = ORDEM_SEMANA.map(i => { const h = horarioDoDia(bs, i); return `<tr><th>${DIAS[i]}</th><td>${h ? U.toHora(h[0]) + ' – ' + U.toHora(h[1]) : 'Fechado'}</td></tr>`; }).join('');
     return `
     <header class="topo"><div class="wrap topo-in">
       <a class="marca" href="#inicio" data-ir="topo">${logoHTML(c)}<span>${esc(c.nome)}</span></a>
-      <nav class="topo-nav"><a href="#inicio" data-ir="equipe">Equipe</a><a href="#inicio" data-ir="contato">Contato</a></nav>
+      <nav class="topo-nav"><a href="#inicio" data-ir="equipe">Equipe</a><a href="#inicio" data-ir="contato">Contato</a><a href="#conta">${cliSess() ? 'Minha conta' : 'Entrar'}</a></nav>
       <a class="btn btn-sm" href="#inicio" data-ir="agendar">Agendar</a>
     </div></header>
     <main id="topo">
@@ -170,8 +233,8 @@
     </main>
     <footer class="rodape"><div class="wrap">
       <span>© ${new Date().getFullYear()} ${esc(c.nome)}</span>
-      <span class="rodape-links"><a href="#barbeiro">Área do barbeiro</a><a href="#admin">Administrador</a></span>
-    </div></footer>`;
+      <span class="rodape-links"><a href="#conta">Minha conta</a><a href="#barbeiro">Área do barbeiro</a><a href="#admin">Administrador</a></span>
+    </div></footer>${botaoWhats(c)}`;
   }
 
   const servSel = () => PUB.servicos.filter(s => R.serv.includes(s.id));
@@ -201,6 +264,14 @@
     box.innerHTML = R.feito ? htmlSucesso() : htmlReserva();
     const sc2 = $('.dias', box); if (sc2) sc2.scrollLeft = pos;
     ligarReserva(box);
+    const tw = $('#ts-widget', box);
+    if (tw && window.turnstile) window.turnstile.render(tw, { sitekey: TS_CHAVE, language: 'pt-br', callback: t => { R.ts = t; }, 'expired-callback': () => { R.ts = ''; }, 'error-callback': () => { R.ts = ''; } });
+    const cs = cliSess();
+    if (cs && R.data && R.ini != null && !(R.data in L.planos)) {
+      const d = R.data; L.planos[d] = undefined;
+      Api.cliente.plano(d).then(p => { L.planos[d] = p || null; if (R.data === d) renderReserva(); })
+        .catch(e => { delete L.planos[d]; if (e.auth) renderReserva(); });
+    }
     if (R.data && R.serv.length && !R.cache[R.data]) {
       const d = R.data;
       Api.ocupados(d).then(oc => { R.cache[d] = oc; if (R.data === d) renderReserva(); })
@@ -248,20 +319,42 @@
     if (R.ini == null) return h + '</form>';
 
     const barbNome = R.barb ? (PUB.barbeiros.find(b => b.id === R.barb) || {}).nome : 'primeiro profissional livre';
-    h += `<fieldset class="passo"><legend><b>5</b>Seus dados</legend>
-      <div class="campos">
-        <label>Nome completo<input name="nome" autocomplete="name" maxlength="80" required value="${esc(R.nome)}"></label>
-        <label>WhatsApp<input name="tel" type="tel" inputmode="tel" autocomplete="tel" placeholder="(00) 00000-0000" required value="${esc(R.tel)}"></label>
-        <label class="full">Observação <i>(opcional)</i><input name="obs" maxlength="300" placeholder="Ex.: quero manter o comprimento em cima" value="${esc(R.obs)}"></label>
-        <input class="hp" name="site" tabindex="-1" autocomplete="off" aria-hidden="true">
-      </div></fieldset>
+    const cs = cliSess();
+    h += `<fieldset class="passo"><legend><b>5</b>${cs ? 'Confirmação' : 'Entre para confirmar'}</legend>`;
+    if (!cs) return h + htmlLogin('reserva') + '</fieldset></form>';
+    const pl = L.planos[R.data];
+    const cob = coberturaAtual(pl);
+    const total = precoTotal() - servSel().filter(x => cob.cobertos.includes(x.id)).reduce((a, x) => a + Number(x.preco), 0);
+    h += `<p class="quem">Agendando como <b>${esc(cs.nome)}</b> · ${esc(U.fone(cs.telefone))} <button type="button" class="link" data-l="sair">Não é você?</button></p>
+      ${htmlPlanoReserva(pl, cob)}
+      <div class="campos"><label class="full">Observação <i>(opcional)</i><input name="obs" maxlength="300" placeholder="Ex.: quero manter o comprimento em cima" value="${esc(R.obs)}"></label>
+        <input class="hp" name="site" tabindex="-1" autocomplete="off" aria-hidden="true"></div></fieldset>
       <div class="resumo">
         <div><strong>${esc(servSel().map(s => s.nome).join(' + '))}</strong>
         <span>${fmtData(R.data)} às ${U.toHora(R.ini)} · ${esc(barbNome)}</span></div>
-        <b class="total">${U.dinheiro(precoTotal())}</b>
-        <button class="btn btn-g" type="submit" id="confirmar"${R.enviando ? ' disabled' : ''}>${R.enviando ? 'Confirmando…' : 'Confirmar agendamento'}</button>
+        <b class="total">${cob.cobertos.length && !total ? 'No plano' : U.dinheiro(total)}</b>
+        <button class="btn btn-g" type="submit" id="confirmar"${R.enviando || pl === undefined ? ' disabled' : ''}>${R.enviando ? 'Confirmando…' : 'Confirmar agendamento'}</button>
       </div></form>`;
     return h;
+  }
+
+  // créditos do plano para o dia escolhido (o servidor confere de novo ao agendar)
+  function coberturaAtual(pl) {
+    if (!pl || !pl.ok) return { cobertos: [], consumo: { cabelo: 0, barba: 0 } };
+    const cr = { cabelo: pl.limite.cabelo || 0, barba: pl.limite.barba || 0, cabeloIlimitado: pl.limite.cabelo === null, barbaIlimitado: pl.limite.barba === null };
+    return U.coberturaPlano({ creditos: cr }, servSel(), pl.usado || {});
+  }
+  function restam(pl, k) { return pl.limite[k] === null ? 'ilimitado' : Math.max(0, pl.limite[k] - (pl.usado ? pl.usado[k] : 0)) + ' de ' + pl.limite[k]; }
+  function htmlPlanoReserva(pl, cob) {
+    if (pl === undefined) return '<p class="carregando">Conferindo seu plano…</p>';
+    if (!pl) return '';
+    if (!pl.ok) return `<div class="plano-box off"><b>${esc(pl.planoNome)}</b><span>${esc(pl.motivo)} Este horário será cobrado normalmente.</span></div>`;
+    const nomes = servSel().filter(x => cob.cobertos.includes(x.id)).map(x => x.nome);
+    const fora = servSel().filter(x => !cob.cobertos.includes(x.id)).map(x => x.nome);
+    return `<div class="plano-box"><b>${esc(pl.planoNome)}</b>
+      <span>${nomes.length ? 'Coberto pelo plano: ' + esc(nomes.join(' + ')) + '.' : 'Nenhum serviço escolhido entra no plano.'}${fora.length && nomes.length ? ' Cobrado à parte: ' + esc(fora.join(' + ')) + '.' : ''}</span>
+      ${!nomes.length && fora.some(x => U.consumoServico(x).barba) && pl.limite.barba === 0 ? '<span>Seu plano não inclui barba — escolha só o corte para usar o plano.</span>' : ''}
+      <span class="creditos">Neste ciclo restam: ${['cabelo', 'barba'].filter(k => pl.limite[k] !== 0).map(k => k + ' ' + restam(pl, k)).join(' · ')}</span></div>`;
   }
 
   function ligarReserva(box) {
@@ -279,24 +372,32 @@
       const d = e.target.closest('[data-dia]');
       if (d && !d.disabled) { R.data = d.dataset.dia; R.ini = null; renderReserva(); return; }
       const s = e.target.closest('[data-ini]');
-      if (s) { const primeira = R.ini == null; R.ini = Number(s.dataset.ini); renderReserva(); if (primeira) { const n = $('#reserva input[name=nome]'); if (n) { n.scrollIntoView({ behavior: 'smooth', block: 'center' }); } } }
+      if (s) { const primeira = R.ini == null; R.ini = Number(s.dataset.ini); renderReserva(); if (primeira) { const n = $('#reserva .login-cli, #reserva .quem'); if (n) { n.scrollIntoView({ behavior: 'smooth', block: 'center' }); } } return; }
+      const l = e.target.closest('[data-l]');
+      if (l) { if (l.dataset.l === 'sair') { sairCliente(); renderReserva(); } else acaoLogin(l.dataset.l, f, renderReserva); }
+    });
+    f.addEventListener('keydown', e => {
+      if (e.key !== 'Enter' || !e.target.name || !e.target.name.startsWith('l_')) return;
+      e.preventDefault();
+      const b = $('.login-cli [data-l]:not(.link)', f); if (b) b.click();
     });
     f.addEventListener('input', e => {
-      if (e.target.name === 'tel') { e.target.value = U.fone(e.target.value); R.tel = e.target.value; }
-      if (e.target.name === 'nome') R.nome = e.target.value;
+      if (e.target.name === 'l_tel') e.target.value = U.fone(e.target.value);
+      if (e.target.name === 'l_codigo') { e.target.value = U.soDigitos(e.target.value).slice(0, 6); L.codigo = e.target.value; if (L.codigo.length === 6 && L.etapa === 'codigo') acaoLogin('verificar', f, renderReserva); }
+      if (e.target.name === 'l_email') L.email = e.target.value;
       if (e.target.name === 'obs') R.obs = e.target.value;
     });
     f.addEventListener('submit', async e => {
       e.preventDefault();
-      if (R.nome.trim().length < 2) { toast('Informe seu nome.', 'erro'); $('input[name=nome]', f).focus(); return; }
-      if (U.soDigitos(R.tel).length < 10) { toast('Informe o WhatsApp com DDD.', 'erro'); $('input[name=tel]', f).focus(); return; }
+      if (!cliSess()) { const b = $('.login-cli [data-l]:not(.link)', f); if (b) b.click(); return; }
       R.enviando = true; renderReserva();
       try {
         R.feito = await Api.agendar({
           servicoIds: R.serv, barbeiroId: R.barb, data: R.data, inicio: R.ini,
-          clienteNome: R.nome.trim(), clienteTelefone: U.soDigitos(R.tel), obs: R.obs.trim(), site: (f.site || {}).value || '',
+          obs: R.obs.trim(), site: (f.site || {}).value || '',
         });
-      } catch (err) { toast(err.message, 'erro'); delete R.cache[R.data]; R.ini = null; }
+        L.planos = {};
+      } catch (err) { toast(err.message, 'erro'); if (!err.auth) { delete R.cache[R.data]; R.ini = null; } }
       R.enviando = false; renderReserva();
       $('#agendar').scrollIntoView({ behavior: 'smooth', block: 'start' });
     });
@@ -318,18 +419,88 @@
       <dl class="ok-det">
         <dt>Serviço</dt><dd>${esc(a.servicosNome)} · ${a.duracao} min</dd>
         <dt>Profissional</dt><dd>${esc(a.barbeiroNome)}</dd>
-        <dt>Valor</dt><dd>${U.dinheiro(a.total)} <small>(pago na barbearia)</small></dd>
-        <dt>Cliente</dt><dd>${esc(a.clienteNome)} · ${esc(U.fone(a.clienteTelefone))}</dd>
+        <dt>Valor</dt><dd>${a.plano ? (a.total ? U.dinheiro(a.total) + ' <small>(o resto pelo plano ' + esc(a.plano.planoNome) + ')</small>' : 'Coberto pelo plano <small>(' + esc(a.plano.planoNome) + ')</small>') : U.dinheiro(a.total) + ' <small>(pago na barbearia)</small>'}</dd>
+        ${c.endereco ? `<dt>Local</dt><dd>${esc(c.endereco)}${mapaDe(c) ? ` · <a href="${esc(mapaDe(c))}" target="_blank" rel="noopener">abrir no mapa</a>` : ''}</dd>` : ''}
       </dl>
       <div class="ok-acoes">
-        ${c.whatsapp ? `<a class="btn" href="${esc(waLink(c.whatsapp, msg))}" target="_blank" rel="noopener">Avisar no WhatsApp</a>` : ''}
         <a class="btn btn-sec" href="${esc(gcal)}" target="_blank" rel="noopener">Salvar na agenda do celular</a>
+        ${c.whatsapp ? `<a class="btn btn-sec" href="${esc(waLink(c.whatsapp, msg))}" target="_blank" rel="noopener">Falar com a barbearia</a>` : ''}
       </div>
-      <p class="ajuda">Precisa cancelar ou remarcar? Fale com a barbearia${c.whatsapp ? ' pelo WhatsApp' : c.telefone ? ' pelo telefone ' + esc(c.telefone) : ''}.</p>
+      <p class="ajuda">Você recebe a confirmação no WhatsApp. Para cancelar, use <a href="#conta">Minha conta</a>${c.whatsapp ? ' ou fale com a barbearia' : ''}.</p>
       <button type="button" class="link" data-novo>Fazer outro agendamento</button>
     </div>`;
   }
 
+  // =========================================================== MINHA CONTA (#conta)
+  let CONTA = null;
+  async function abrirConta() {
+    app.innerHTML = '<p class="carregando">Carregando…</p>';
+    try { if (!PUB) PUB = await Api.publico(); }
+    catch (e) { app.innerHTML = `<div class="erro-geral"><h1>Não foi possível carregar</h1><p>${esc(e.message)}</p><button class="btn" type="button" data-recarregar>Tentar de novo</button></div>`; return; }
+    aplicarMarca(PUB.config, false);
+    document.title = PUB.config.nome + ' · Minha conta';
+    CONTA = null;
+    if (cliSess()) { try { CONTA = await Api.cliente.eu(); } catch (e) { if (!e.auth) toast(e.message, 'erro'); } }
+    renderConta();
+  }
+  function renderConta() {
+    const c = PUB.config, cs = cliSess();
+    let corpo;
+    if (!cs || !CONTA) corpo = `<section class="card conta-login"><h2>Entrar</h2>${htmlLogin('conta')}</section>`;
+    else {
+      const p = CONTA.plano, hojeI = U.hojeISO(), agoraM = U.agoraMin(), lim = CONTA.cancelarAte || 0;
+      const prox = CONTA.agendamentos.filter(a => a.status === 'confirmado' && (a.data > hojeI || (a.data === hojeI && a.inicio > agoraM))).sort((a, b) => a.data.localeCompare(b.data) || a.inicio - b.inicio);
+      const hist = CONTA.agendamentos.filter(a => !prox.includes(a)).slice(0, 15);
+      const podeCancelar = a => { const mins = (new Date(a.data + 'T00:00:00') - new Date(hojeI + 'T00:00:00')) / 60000 + a.inicio - agoraM; return mins >= lim; };
+      const barra = k => { if (!p || !p.ok) return ''; const L2 = p.limite[k], u = p.usado[k] || 0; if (L2 === 0) return ''; const pct = L2 === null ? 0 : Math.min(100, u / L2 * 100);
+        return `<div class="cred"><span>${k === 'cabelo' ? 'Cortes de cabelo' : 'Barbas'}</span><b>${L2 === null ? 'Ilimitado' : Math.max(0, L2 - u) + ' de ' + L2}</b>${L2 === null ? '' : `<i><em style="width:${100 - pct}%"></em></i>`}</div>`; };
+      corpo = `
+      <section class="card"><div class="card-topo"><h2>Olá, ${esc(cs.nome.split(' ')[0])}</h2><button type="button" class="btn btn-sec btn-sm" data-c="sair">Sair</button></div>
+        <p class="ajuda">${esc(CONTA.cliente.email)} · ${esc(U.fone(CONTA.cliente.telefone))} <button type="button" class="link" data-c="editar">Editar</button></p>
+        <a class="btn" href="#">Agendar horário</a></section>
+      ${p ? `<section class="card"><h2>Meu plano</h2>
+        <p class="plano-nome"><b>${esc(p.planoNome)}</b> · ${U.dinheiro(p.valor)}/mês · ${p.cobranca === 'recorrente' ? 'recorrente' : 'pago mês a mês'}</p>
+        ${p.ok ? `<p class="ajuda">Ciclo atual: ${fmtData(p.ciclo.ini)} a ${fmtData(p.ciclo.fim)}</p>${barra('cabelo')}${barra('barba')}` : `<div class="plano-box off"><span>${esc(p.motivo)}</span></div>`}
+        ${p.pendentes.length ? `<p class="aviso">Mensalidade em aberto: ${p.pendentes.map(x => fmtData(x.vencimento) + ' · ' + U.dinheiro(x.valor)).join(', ')}. Pague na barbearia.</p>` : ''}
+        <p class="ajuda">Mesmo com o plano, é preciso agendar o horário.</p></section>` : ''}
+      <section class="card"><h2>Próximos horários</h2>${prox.length ? `<ul class="lista-ag">${prox.map(a => `<li><div><b>${fmtDataLonga(a.data)} · ${U.toHora(a.inicio)}</b><span>${esc(a.servicosNome)} com ${esc(a.barbeiroNome)}${a.plano ? ' · no plano' : ' · ' + U.dinheiro(a.total)}</span></div>
+          ${podeCancelar(a) ? `<button type="button" class="btn btn-sec btn-sm" data-cancelar="${esc(a.id)}">Cancelar</button>` : `<small>Para cancelar, fale com a barbearia</small>`}</li>`).join('')}</ul>` : '<p class="vazio">Nenhum horário marcado.</p>'}</section>
+      ${hist.length ? `<section class="card"><h2>Histórico</h2><ul class="lista-ag hist">${hist.map(a => `<li><div><b>${fmtData(a.data)} · ${U.toHora(a.inicio)}</b><span>${esc(a.servicosNome)} · ${esc(a.barbeiroNome)}</span></div><span class="chip st-${esc(a.status)}">${STATUS[a.status] || esc(a.status)}</span></li>`).join('')}</ul></section>` : ''}`;
+    }
+    app.innerHTML = `<header class="topo"><div class="wrap topo-in"><a class="marca" href="#">${logoHTML(c)}<span>${esc(c.nome)}</span></a><a class="btn btn-sm" href="#">Agendar</a></div></header>
+      <main class="wrap conta">${corpo}</main>${botaoWhats(c)}`;
+    const tw = $('#ts-widget');
+    if (tw && window.turnstile) window.turnstile.render(tw, { sitekey: TS_CHAVE, language: 'pt-br', callback: t => { R.ts = t; } });
+  }
+  app.addEventListener('click', async e => {
+    if (!location.hash.startsWith('#conta')) return;
+    const raiz = $('.conta'); if (!raiz) return;
+    const l = e.target.closest('[data-l]');
+    if (l) return acaoLogin(l.dataset.l, raiz, async () => { if (cliSess() && !CONTA) { try { CONTA = await Api.cliente.eu(); } catch (er) { toast(er.message, 'erro'); } } renderConta(); });
+    const b = e.target.closest('[data-c], [data-cancelar]');
+    if (!b) return;
+    if (b.dataset.c === 'sair') { sairCliente(); CONTA = null; renderConta(); return; }
+    if (b.dataset.c === 'editar') {
+      return modal({ titulo: 'Meus dados', corpo: `<div class="campos"><label>Nome<input name="nome" maxlength="80" value="${esc(CONTA.cliente.nome)}"></label><label>WhatsApp<input name="tel" type="tel" value="${esc(U.fone(CONTA.cliente.telefone))}"></label></div><p class="ajuda">Para trocar o e-mail, fale com a barbearia.</p>`,
+        aoAbrir: f => f.tel.addEventListener('input', () => { f.tel.value = U.fone(f.tel.value); }),
+        aoEnviar: async f => { CONTA.cliente = await Api.cliente.salvar({ nome: f.nome.value, telefone: U.soDigitos(f.tel.value) }); renderConta(); toast('Dados salvos.'); } });
+    }
+    if (b.dataset.cancelar) {
+      if (!(await confirmar('Cancelar este horário? Se ele estava no plano, o crédito volta para você.', 'Cancelar horário'))) return;
+      try { await Api.cliente.cancelar(b.dataset.cancelar); toast('Horário cancelado.'); CONTA = await Api.cliente.eu(); renderConta(); }
+      catch (er) { toast(er.message, 'erro'); }
+    }
+  });
+  app.addEventListener('keydown', e => {
+    if (!location.hash.startsWith('#conta') || e.key !== 'Enter' || !e.target.name || !e.target.name.startsWith('l_')) return;
+    e.preventDefault(); const b = $('.conta .login-cli [data-l]:not(.link)'); if (b) b.click();
+  });
+  app.addEventListener('input', e => {
+    if (!location.hash.startsWith('#conta')) return;
+    if (e.target.name === 'l_tel') e.target.value = U.fone(e.target.value);
+    if (e.target.name === 'l_email') L.email = e.target.value;
+    if (e.target.name === 'l_codigo') { e.target.value = U.soDigitos(e.target.value).slice(0, 6); L.codigo = e.target.value; if (L.codigo.length === 6 && L.etapa === 'codigo') e.target.closest('.login-cli').querySelector('[data-l=verificar]').click(); }
+  });
 
   // ===================================================== COMUM PAINÉIS
   const fmtMes = mes => { const [y, m] = mes.split('-').map(Number); const n = MESES[m - 1]; return `${n[0].toUpperCase() + n.slice(1)} de ${y}`; };
@@ -343,9 +514,26 @@
   const fmtForma = f => U.FORMAS[f] || (f ? f[0].toUpperCase() + f.slice(1) : '—');
 
   function chip(a) {
-    if (a.status === 'concluido') return a.conferido ? '<span class="chip ok">Conferido</span>' : '<span class="chip warn">A conferir</span>';
+    if (a.status === 'concluido') return (a.conferido ? '<span class="chip ok">Conferido</span>' : '<span class="chip warn">A conferir</span>') + (a.pagamento && a.pagamento.desconto > 0 ? `<span class="chip st-faltou">Desconto ${U.dinheiro(a.pagamento.desconto)}</span>` : '');
     return `<span class="chip st-${a.status}">${ESTADOS[a.status]}</span>`;
   }
+  function chipsExtras(a) {
+    return (a.plano ? `<span class="chip plano">Plano${a.total ? ' + ' + U.dinheiro(a.total) : ''}</span>` : '')
+      + (a.status === 'confirmado' && a.avisadoEm ? `<span class="chip ok" title="${a.avisadoPor === 'automatico' ? 'Enviado automaticamente' : 'Enviado pelo WhatsApp'}">Avisado</span>` : '');
+  }
+  // botão que abre o WhatsApp com a confirmação pronta (data, hora, serviço, endereço e mapa)
+  function btnConfirmarWhats(a, cfg) {
+    if (a.status !== 'confirmado' || !a.clienteTelefone) return '';
+    const msg = U.montarMensagem(cfg, a, fmtDataLonga(a.data));
+    return `<a class="btn ${a.avisadoEm ? 'btn-sec' : 'btn-whats'} btn-sm" data-whats="${esc(a.id)}" href="${esc(waLink(a.clienteTelefone, msg))}" target="_blank" rel="noopener">${a.avisadoEm ? 'Reenviar WhatsApp' : 'Confirmar no WhatsApp'}</a>`;
+  }
+  document.addEventListener('click', e => {
+    const w = e.target.closest('[data-whats]'); if (!w) return;
+    const id = w.dataset.whats;
+    const marcar = location.hash === '#admin' ? Api.admin.atualizar(id, { avisado: true }) : Api.barb.avisado(id);
+    marcar.then(() => { w.textContent = 'Reenviar WhatsApp'; w.classList.remove('btn-whats'); w.classList.add('btn-sec');
+      const li = w.closest('li'); const st = li && li.querySelector('strong'); if (st && !st.querySelector('.chip.ok')) st.insertAdjacentHTML('beforeend', '<span class="chip ok">Avisado</span>'); }).catch(() => {});
+  });
   function linhaPag(a, b) {
     if (a.status !== 'concluido') return '';
     const p = U.pagDe(a, b);
@@ -424,7 +612,7 @@
     obs.observe(modalRoot, { childList: true });
   }
 
-  function modalFinalizar(a, enviar, aoTerminar) {
+  function modalFinalizar(a, enviar, aoTerminar, barbeiro = false) {
     const atual = a.pagamento || {};
     const vi = U.totalItens(a);
     const vs0 = atual.valorServico !== undefined ? atual.valorServico : atual.valor !== undefined ? atual.valor : a.total;
@@ -433,17 +621,20 @@
       corpo: `<p class="mf-resumo"><b>${esc(a.clienteNome)}</b><br>${esc(a.servicosNome)} · ${fmtData(a.data)} às ${U.toHora(a.inicio)}</p>
         <fieldset class="formas"><legend>Forma de pagamento</legend>${Object.entries(U.FORMAS).map(([k, n], i) => `<label class="pill"><input type="radio" name="forma" value="${k}"${(atual.forma ? atual.forma === k : i === 0) ? ' checked' : ''}><span>${n}</span></label>`).join('')}</fieldset>
         <div class="campos">
-          <label>Valor do serviço (R$)<input name="valor" type="number" step="0.01" min="0" inputmode="decimal" value="${vs0}"></label>
-          <label>Observação <i>(opcional)</i><input name="obs" maxlength="200" value="${esc(atual.obs || '')}" placeholder="Ex.: desconto de aniversário"></label>
+          <label>Valor do serviço (R$)<input name="valor" type="number" step="0.01" min="0"${barbeiro ? ` max="${a.total}"` : ''} inputmode="decimal" value="${vs0}"></label>
+          <label>Observação <i>${barbeiro ? '(obrigatória se der desconto)' : '(opcional)'}</i><input name="obs" maxlength="200" value="${esc(atual.obs || '')}" placeholder="Ex.: desconto de aniversário"></label>
         </div>
+        ${a.plano ? `<p class="plano-box"><b>${esc(a.plano.planoNome)}</b><span>Serviço coberto pelo plano do cliente${a.total ? ' — cobrar só ' + U.dinheiro(a.total) + ' do que ficou de fora' : ' — nada a cobrar do serviço'}. A comissão é calculada sobre o valor de tabela (${U.dinheiro(a.plano.valorReferencia)}).</span></p>` : ''}
         ${vi ? `<p class="mf-comanda">Comanda: ${(a.itens || []).map(i => `${i.qtd}× ${esc(i.nome)}`).join(', ')} = <b>${U.dinheiro(vi)}</b></p>` : ''}
         <p class="mf-total">Total a receber: <b id="mf-tot">${U.dinheiro(Number(vs0) + vi)}</b></p>
-        <p class="ajuda">Tabela do serviço: ${U.dinheiro(a.total)}. Ajuste se teve desconto ou serviço extra.${vi ? ' Itens da comanda entram automaticamente.' : ''}</p>`,
+        <p class="ajuda">Tabela do serviço: ${U.dinheiro(a.total)}. ${barbeiro ? 'Pode dar desconto (com motivo), mas não cobrar acima da tabela — extra vai na comanda.' : 'Ajuste se teve desconto ou serviço extra.'}${vi ? ' Itens da comanda entram automaticamente.' : ''}</p>`,
       aoAbrir(f) { f.valor.oninput = () => { $('#mf-tot', f).textContent = U.dinheiro((Number(f.valor.value) || 0) + vi); }; },
       async aoEnviar(f) {
         const forma = (f.querySelector('input[name=forma]:checked') || {}).value;
         if (!forma) throw new Error('Escolha a forma de pagamento.');
         if (f.valor.value === '' || Number(f.valor.value) < 0) throw new Error('Informe o valor do serviço.');
+        if (barbeiro && Number(f.valor.value) > a.total) throw new Error('Valor acima da tabela. Serviço extra vai na comanda.');
+        if (barbeiro && Number(f.valor.value) < a.total && f.obs.value.trim().length < 3) throw new Error('Deu desconto? Escreva o motivo na observação.');
         await enviar({ forma, valorServico: Number(f.valor.value), obs: f.obs.value.trim() });
         toast('Atendimento finalizado.');
         if (aoTerminar) aoTerminar();
@@ -483,12 +674,16 @@
   }
 
   // novo agendamento (admin escolhe o barbeiro; barbeiro marca para si)
-  function modalNovoAgendamento({ barbeiros, servicos, config, dataInicial, criar, depois }) {
+  function modalNovoAgendamento({ barbeiros, servicos, config, dataInicial, criar, depois, clientes, cliente }) {
     const bs = barbeiros.filter(b => b.ativo), ss = servicos.filter(s => s.ativo);
     if (!bs.length || !ss.length) return toast('Cadastre ao menos um barbeiro e um serviço ativos.', 'erro');
+    const cls = clientes || [];
     const corpo = `<div class="campos">
-        <label>Nome do cliente<input name="nome" maxlength="80" required autocomplete="off"></label>
-        <label>Telefone / WhatsApp<input name="tel" type="tel" inputmode="tel" placeholder="(00) 00000-0000" required></label>
+        ${cls.length ? `<label class="full">Cliente cadastrado <i>(digite para buscar, ou preencha abaixo)</i><input name="busca" list="dl-cli" autocomplete="off" placeholder="Nome ou telefone" value="${cliente ? esc(cliente.nome + ' · ' + U.fone(cliente.telefone)) : ''}"><datalist id="dl-cli">${cls.map(c => `<option value="${esc(c.nome + ' · ' + U.fone(c.telefone))}">${c.plano ? esc(c.plano.planoNome) : ''}</option>`).join('')}</datalist></label>` : ''}
+        <label>Nome do cliente<input name="nome" maxlength="80" required autocomplete="off" value="${cliente ? esc(cliente.nome) : ''}"></label>
+        <label>Telefone / WhatsApp<input name="tel" type="tel" inputmode="tel" placeholder="(00) 00000-0000" required value="${cliente ? esc(U.fone(cliente.telefone)) : ''}"></label>
+        <p class="ajuda full" id="na-plano">${cliente && cliente.plano ? 'Cliente com plano: ' + esc(cliente.plano.planoNome) + '. Os créditos são usados automaticamente.' : 'Se o telefone já for de um cliente com plano, os créditos do plano são usados automaticamente.'}</p>
+        <label class="check full"><input type="checkbox" name="usarPlano" checked> Usar créditos do plano (se o cliente tiver)</label>
       </div>
       <h4>Serviços</h4><div class="checks">${ss.filter(s => bs.some(b => U.fazServicos(b, [s.id]))).map(s => `<label class="check"><input type="checkbox" name="serv" value="${esc(s.id)}"> ${esc(s.nome)} <small>${s.duracao} min · ${U.dinheiro(s.preco)}</small></label>`).join('')}</div>
       <div class="campos">
@@ -513,34 +708,50 @@
         };
         f.addEventListener('change', e => { if (['serv', 'barb', 'data'].includes(e.target.name)) atualizar(); });
         f.tel.addEventListener('input', () => { f.tel.value = U.fone(f.tel.value); });
+        if (f.busca) f.busca.addEventListener('input', () => {
+          const c = cls.find(x => x.nome + ' · ' + U.fone(x.telefone) === f.busca.value); if (!c) return;
+          f.nome.value = c.nome; f.tel.value = U.fone(c.telefone);
+          $('#na-plano', f).textContent = c.plano ? `Cliente com plano: ${c.plano.planoNome}${c.plano.ok ? '' : ' (' + c.plano.motivo + ')'}.` : 'Cliente sem plano.';
+        });
       },
       async aoEnviar(f) {
         if (!f.ini.value) throw new Error('Escolha um horário livre.');
         const r = await criar({
           clienteNome: f.nome.value, clienteTelefone: U.soDigitos(f.tel.value), servicoIds: $$('input[name=serv]:checked', f).map(i => i.value),
-          barbeiroId: f.barb.value, data: f.data.value, inicio: Number(f.ini.value), obs: f.obs.value,
+          barbeiroId: f.barb.value, data: f.data.value, inicio: Number(f.ini.value), obs: f.obs.value, usarPlano: f.usarPlano.checked,
         });
-        toast('Agendamento criado.'); depois(r);
+        toast(r.plano ? `Agendado — usando o plano ${r.plano.planoNome}.` : 'Agendamento criado.'); depois(r);
       },
     });
   }
 
-  // fechar agenda (admin escolhe quem; barbeiro fecha só a dele)
+  // próxima hora "redonda" (de 5 em 5 min) se for hoje; senão 09:00
+  function horaRedonda(data) { if (data !== U.hojeISO()) return '09:00'; const m = Math.ceil(U.agoraMin() / 5) * 5; return U.toHora(Math.min(1435, m)); }
+  // fechar agenda (admin escolhe quem; barbeiro fecha só a dele) — por minutos ou dia inteiro
   function modalFechar({ b, barbeiros, salvar, depois }) {
     modal({
       titulo: 'Fechar agenda', botao: 'Fechar agenda',
-      corpo: `<div class="campos">
+      corpo: `<div class="seg-tipo"><label class="pill"><input type="radio" name="modo" value="min"${b.diaInteiro ? '' : ' checked'}><span>Por minutos</span></label><label class="pill"><input type="radio" name="modo" value="dia"${b.diaInteiro ? ' checked' : ''}><span>Dia inteiro</span></label></div>
+        <div class="campos">
         ${barbeiros ? `<label class="full">Quem<select name="barb"><option value="">Barbearia inteira</option>${barbeiros.map(x => `<option value="${esc(x.id)}"${b.barbeiroId === x.id ? ' selected' : ''}>${esc(x.nome)}</option>`).join('')}</select></label>` : ''}
         <label>De<input type="date" name="data" value="${b.data}" min="${barbeiros ? '' : U.hojeISO()}" required></label>
         <label>Até<input type="date" name="dataFim" value="${b.dataFim || b.data}"></label>
-        <label class="check full"><input type="checkbox" name="dia"${b.diaInteiro ? ' checked' : ''}> Dia inteiro</label>
-        <label class="so-hora">Das<input type="time" name="ini" value="${b.inicio || '12:00'}"></label>
-        <label class="so-hora">Até<input type="time" name="fim" value="${b.fim || '14:00'}"></label>
+        <label class="so-hora">A partir de<input type="time" name="ini" step="300" value="${b.inicio || horaRedonda(b.data)}"></label>
+        <label class="so-hora">Até<input type="time" name="fim" step="300" value="${b.fim || U.toHora(Math.min(1439, U.toMin(b.inicio || horaRedonda(b.data)) + 30))}"></label>
+        <div class="so-hora full rapidos"><span>Bloquear por:</span>${[15, 30, 45, 60, 90, 120].map(n => `<button type="button" class="btn btn-sec btn-sm" data-min="${n}">${n < 60 ? n + ' min' : Math.floor(n / 60) + (n % 60 ? 'h30' : 'h')}</button>`).join('')}</div>
         <label class="full">Motivo <i>(opcional)</i><input name="motivo" maxlength="80" placeholder="Ex.: folga, médico, curso"></label></div>
-        <p class="ajuda">O período some do site na hora. Agendamentos já marcados nesse período não são cancelados sozinhos.</p>`,
-      aoAbrir(f) { const t = () => $$('.so-hora', f).forEach(l => (l.hidden = f.dia.checked)); f.dia.onchange = t; t(); },
+        <p class="ajuda">Bloqueie de 15 minutos a vários dias. O período some do site na hora. Agendamentos já marcados nesse período não são cancelados sozinhos.</p>`,
+      aoAbrir(f) {
+        const dia = () => f.querySelector('input[name=modo]:checked').value === 'dia';
+        const t = () => { $$('.so-hora', f).forEach(l => (l.hidden = dia())); f.dataFim.closest('label').hidden = !dia(); };
+        f.addEventListener('change', e => { if (e.target.name === 'modo') t(); });
+        $$('[data-min]', f).forEach(bt => bt.onclick = () => { const i = U.toMin(f.ini.value || horaRedonda(f.data.value)); f.fim.value = U.toHora(Math.min(1439, i + Number(bt.dataset.min))); $$('[data-min]', f).forEach(x => x.classList.toggle('sel', x === bt)); });
+        t();
+      },
       async aoEnviar(f) {
-        const r = await salvar({ barbeiroId: f.barb ? f.barb.value : '', data: f.data.value, dataFim: f.dataFim.value || f.data.value, diaInteiro: f.dia.checked, inicio: f.ini.value, fim: f.fim.value, motivo: f.motivo.value.trim() });
+        const diaInteiro = f.querySelector('input[name=modo]:checked').value === 'dia';
+        if (!diaInteiro && (!f.ini.value || !f.fim.value || f.fim.value <= f.ini.value)) throw new Error('O fim precisa ser depois do início.');
+        const r = await salvar({ barbeiroId: f.barb ? f.barb.value : '', data: f.data.value, dataFim: diaInteiro ? (f.dataFim.value || f.data.value) : f.data.value, diaInteiro, inicio: f.ini.value, fim: f.fim.value, motivo: f.motivo.value.trim() });
         toast(r.conflitos ? `Agenda fechada. Atenção: ${r.conflitos} agendamento(s) já marcados nesse período — avise ou cancele.` : 'Agenda fechada.', r.conflitos ? 'erro' : '');
         depois();
       },
@@ -555,13 +766,14 @@
         <div><span>Atendimentos</span><b>${r.atendimentos}</b></div>
         <div><span>Produzido</span><b>${U.dinheiro(r.produzido)}</b></div>
         <div><span>Comissão${r.comissaoPct != null ? ' (' + r.comissaoPct + '%)' : ''}</span><b>${U.dinheiro(r.comissao)}</b></div>
-        <div><span>${eu ? 'Recebido no mês' : 'Pago no mês'}</span><b>${U.dinheiro(r.pago)}</b></div>
+        <div><span>Salário e bônus</span><b>${U.dinheiro(r.creditos || 0)}</b></div>
+        <div><span>${eu ? 'Recebido / descontado' : 'Pago / descontado'}</span><b>${U.dinheiro(r.pago)}</b></div>
         <div><span>Saldo de meses anteriores</span><b>${U.dinheiro(r.anterior)}</b></div>
         <div class="destaque"><span>${r.aPagar >= 0 ? (eu ? 'A receber' : 'A pagar') : (eu ? 'Recebido a mais' : 'Pago a mais')}</span><b>${U.dinheiro(Math.abs(r.aPagar))}</b></div>
       </div>
-      <section class="bloco"><h3>${eu ? 'Pagamentos recebidos' : 'Pagamentos e vales'}</h3>
+      <section class="bloco"><h3>${eu ? 'Pagamentos, vales e descontos' : 'Lançamentos'}</h3>
         ${pags.length ? `<table class="tabela stack"><thead><tr><th>Data</th><th>Tipo</th><th>Forma</th><th class="num">Valor</th><th>Obs.</th><th>Comprovante</th></tr></thead><tbody>
-        ${pags.map(p => `<tr><td>${fmtCurta(p.data)}</td><td>${p.tipo === 'vale' ? 'Vale / adiantamento' : 'Pagamento'}</td><td>${esc(fmtForma(p.forma))}</td><td class="num">${U.dinheiro(p.valor)}</td><td>${esc(p.obs || '—')}</td>
+        ${pags.map(p => `<tr><td>${fmtCurta(p.data)}</td><td>${nomeLanc(p.tipo)}</td><td>${U.sinalLanc(p.tipo) > 0 ? '—' : esc(fmtForma(p.forma))}</td><td class="num">${U.sinalLanc(p.tipo) > 0 ? '+ ' : '− '}${U.dinheiro(p.valor)}</td><td>${esc(p.obs || '—')}</td>
           <td>${(p.anexos || []).length ? `<button type="button" class="link" data-comp="${esc(p.id)}">Ver (${p.anexos.length})</button>` : '—'}</td></tr>`).join('')}</tbody></table>` : '<p class="vazio">Nenhum pagamento neste mês.</p>'}
       </section>
       <section class="bloco"><h3>Atendimentos finalizados</h3>
@@ -569,6 +781,7 @@
         ${conc.map(a => { const p = U.pagDe(a); return `<tr><td>${fmtCurta(a.data)} ${U.toHora(a.inicio)}</td><td>${esc(a.clienteNome)}</td><td>${esc(a.servicosNome)}${(a.itens || []).length ? `<br><small>+ ${a.itens.map(i => i.qtd + '× ' + esc(i.nome)).join(', ')}</small>` : ''}</td><td>${p.semRegistro ? '—' : esc(fmtForma(p.forma))}</td><td class="num">${U.dinheiro(p.valor)}</td><td class="num">${U.dinheiro(p.comissaoValor)}</td><td>${a.conferido ? 'Sim' : 'Não'}</td></tr>`; }).join('')}</tbody></table>` : '<p class="vazio">Nenhum atendimento finalizado neste mês.</p>'}
       </section>`;
   }
+  const nomeLanc = t => (U.TIPOS_LANC[t] || U.TIPOS_LANC.pagamento)[0];
   function ligarComprovantes(box, pags, abrir) {
     box.addEventListener('click', e => {
       const c = e.target.closest('[data-comp]'); if (!c) return;
@@ -631,7 +844,7 @@
     if (!Api.sessao('barb')) return loginBarbeiro();
     app.innerHTML = '<p class="carregando">Carregando…</p>';
     try { const r = await Api.barb.inicio(); BB.me = r.barbeiro; BB.cfg = r.config; BB.servicos = r.servicos; BB.produtos = r.produtos || []; }
-    catch (e) { if (e.auth) return loginBarbeiro(); app.innerHTML = `<div class="erro-geral"><p>${esc(e.message)}</p><button class="btn" onclick="location.reload()">Tentar de novo</button></div>`; return; }
+    catch (e) { if (e.auth) return loginBarbeiro(); app.innerHTML = `<div class="erro-geral"><p>${esc(e.message)}</p><button class="btn" type="button" data-recarregar>Tentar de novo</button></div>`; return; }
     aplicarMarca(BB.cfg, true); document.title = BB.me.nome + ' · Agenda';
     app.innerHTML = `<div class="adm"><header class="adm-topo"><div class="wrap topo-in">
         <span class="marca">${avatar(BB.me)}<span>${esc(BB.me.nome)}</span></span>
@@ -640,7 +853,7 @@
       ${Api.demo ? '<p class="faixa-demo">Modo demonstração — os dados ficam só neste navegador.</p>' : ''}
       <main class="wrap adm-main" id="adm-main"></main></div>`;
     $('#sair').onclick = () => { Api.sair('barb'); loginBarbeiro(); };
-    $('#abas').onclick = e => { const b = e.target.closest('[data-aba]'); if (b) { BB.aba = b.dataset.aba; abaBarb(); } };
+    $('#abas').onclick = e => { const b = e.target.closest('[data-aba]'); if (b) { BB.aba = b.dataset.aba; abaBarb(); window.scrollTo(0, 0); } };
     abaBarb();
   }
   async function seguroB(fn) { try { await fn(); } catch (e) { if (e.auth) return loginBarbeiro(); toast(e.message, 'erro'); } }
@@ -665,11 +878,11 @@
     }
     return `<li class="ag st-${a.status}">
       <time>${U.toHora(a.inicio)}<small>${U.toHora(a.fim)}</small></time>
-      <div class="ag-info"><strong>${esc(a.clienteNome)} ${chip(a)}</strong>
-        <span>${esc(a.servicosNome)} · ${U.dinheiro(a.total)}</span>
+      <div class="ag-info"><strong>${esc(a.clienteNome)} ${chip(a)}${chipsExtras(a)}</strong>
+        <span>${esc(a.servicosNome)} · ${a.plano && !a.total ? 'no plano' : U.dinheiro(a.total)}</span>
         <a class="tel" href="${esc(waLink(a.clienteTelefone, msg))}" target="_blank" rel="noopener">${esc(U.fone(a.clienteTelefone))} · WhatsApp</a>
         ${a.obs ? `<em>“${esc(a.obs)}”</em>` : ''}${linhaComanda(a)}${linhaPag(a, BB.me)}</div>
-      ${b.length || mais.length ? `<div class="ag-acoes">${b.join('')}${menuMais(mais)}</div>` : ''}</li>`;
+      ${b.length || mais.length ? `<div class="ag-acoes">${b.join('')}${btnConfirmarWhats(a, BB.cfg)}${menuMais(mais)}</div>` : ''}</li>`;
   }
   function ligarItensBarb(box, lista, recarregar) {
     box.onclick = e => {
@@ -677,7 +890,7 @@
       const a = lista.find(x => x.id === el.dataset.id); if (!a) return;
       const det = el.closest('details'); if (det) det.open = false;
       const ac = el.dataset.ac;
-      if (ac === 'fin') return modalFinalizar(a, d => Api.barb.finalizar(a.id, d), recarregar);
+      if (ac === 'fin') return modalFinalizar(a, d => Api.barb.finalizar(a.id, d), recarregar, true);
       if (ac === 'cmd') return modalComanda(a, { produtos: BB.produtos, add: Api.barb.addItem, rem: Api.barb.remItem }, recarregar);
       const conf = {
         faltou: [`Marcar que ${a.clienteNome} faltou?`, 'Marcar falta', () => Api.barb.status(a.id, 'faltou')],
@@ -692,7 +905,7 @@
     modalNovoAgendamento({ barbeiros: [BB.me], servicos: BB.servicos, config: BB.cfg, dataInicial: BB.data, criar: d => Api.barb.criar(d), depois: r => { BB.data = r.data; BB.aba = 'dia'; abaBarb(); } });
   }
   function fecharBarb(data, depois) {
-    modalFechar({ b: { data, dataFim: data, diaInteiro: true }, salvar: d => Api.barb.salvarBloqueio(d), depois });
+    modalFechar({ b: { data, dataFim: data, diaInteiro: false }, salvar: d => Api.barb.salvarBloqueio(d), depois });
   }
 
   function bDia() {
@@ -718,7 +931,7 @@
           <div><span>Produzido</span><b>${U.dinheiro(U.soma(pg.map(p => p.valor)))}</b></div>
           <div><span>Minha comissão</span><b>${U.dinheiro(U.soma(pg.map(p => p.comissaoValor)))}</b></div></div>
         ${blDia.map(b => `<div class="aviso"><b>${b.barbeiroId ? 'Sua agenda' : 'Barbearia'}</b> — ${b.diaInteiro ? 'fechada o dia todo' : `fechada das ${b.inicio} às ${b.fim}`}${b.motivo ? ' · ' + esc(b.motivo) : ''}</div>`).join('')}
-        <p class="ajuda">${h && h.aberto ? `Expediente ${h.inicio}–${h.fim}${h.pausaInicio ? ` · pausa ${h.pausaInicio}–${h.pausaFim}` : ''}` : 'Folga neste dia da semana.'}</p>
+        <p class="ajuda">${h && h.aberto ? `Expediente ${h.inicio}–${h.fim}` : 'Folga neste dia da semana.'}</p>
         ${ags.length ? `<ol class="ags">${ags.map(itemBarb).join('')}</ol>` : '<p class="vazio">Nenhum agendamento neste dia.</p>'}`;
       ligarItensBarb(box, ags, bDia);
     });
@@ -778,7 +991,7 @@
 
   function bFolgas() {
     $('#adm-main').innerHTML = `<div class="barra"><h2>Minhas folgas e horários fechados</h2><button class="btn" id="b-fechar" type="button">+ Fechar agenda</button></div>
-      <p class="ajuda">Feche um dia inteiro, vários dias (férias) ou só um horário (ex.: médico das 14h às 16h). O período some do site na hora.</p><div id="f-cont"><p class="carregando">Carregando…</p></div>`;
+      <p class="ajuda">Feche um dia inteiro, vários dias (férias) ou só um horário (ex.: médico das 14h às 16h). O período sai do site na hora; para uma pausa curta, use "Por minutos".</p><div id="f-cont"><p class="carregando">Carregando…</p></div>`;
     $('#b-fechar').onclick = () => fecharBarb(U.hojeISO(), bFolgas);
     seguroB(async () => {
       const bls = (await Api.barb.bloqueios()).filter(b => b.dataFim >= U.hojeISO());
@@ -808,7 +1021,7 @@
   // ========================================================== ADMIN
   const A = { tab: 'agenda', data: U.hojeISO(), D: null, ags: [], mesFin: U.hojeISO().slice(0, 7), mesRel: U.hojeISO().slice(0, 7), relB: '',
     dp: { ...periodoMes(), cat: '', status: '', busca: '' }, est: { ...periodoMes(), prod: '', tipo: '', busca: '', cat: '', baixo: false } };
-  const ABAS = [['agenda', 'Agenda'], ['financeiro', 'Financeiro'], ['despesas', 'Despesas'], ['estoque', 'Estoque'], ['relatorios', 'Relatórios'], ['barbeiros', 'Barbeiros'], ['servicos', 'Serviços'], ['folgas', 'Folgas'], ['config', 'Configurações']];
+  const ABAS = [['agenda', 'Agenda'], ['clientes', 'Clientes'], ['planos', 'Planos'], ['financeiro', 'Financeiro'], ['despesas', 'Despesas'], ['estoque', 'Estoque'], ['relatorios', 'Relatórios'], ['barbeiros', 'Barbeiros'], ['servicos', 'Serviços'], ['folgas', 'Folgas'], ['config', 'Configurações']];
 
   function telaLogin() {
     app.innerHTML = `<div class="login"><form class="card login-card" id="login" novalidate>
@@ -835,13 +1048,15 @@
         <div class="adm-acoes">${btnInstalar()}<a class="btn btn-sec btn-sm" href="#inicio">Ver site</a><button class="btn btn-sec btn-sm" id="sair" type="button">Sair</button></div></div>
         <nav class="wrap abas scroll" id="abas" aria-label="Seções do painel">${ABAS.map(([k, n]) => `<button type="button" data-aba="${k}">${n}</button>`).join('')}</nav></header>
       ${Api.demo ? '<p class="faixa-demo">Modo demonstração — os dados ficam só neste navegador.</p>' : ''}
+      <p class="faixa-demo faixa-alerta" id="aviso-seg" hidden></p>
       <main class="wrap adm-main" id="adm-main"><p class="carregando">Carregando…</p></main></div>`;
     $('#sair').onclick = () => { Api.sair('adm'); telaLogin(); };
-    $('#abas').onclick = e => { const b = e.target.closest('[data-aba]'); if (b) { A.tab = b.dataset.aba; renderAba(); } };
+    $('#abas').onclick = e => { const b = e.target.closest('[data-aba]'); if (b) { A.tab = b.dataset.aba; renderAba(); window.scrollTo(0, 0); } };
     try { A.D = await Api.admin.dados(); }
     catch (e) { if (e.auth) return telaLogin(); $('#adm-main').innerHTML = `<p class="vazio">${esc(e.message)}</p>`; return; }
     aplicarMarca(A.D.config, true);
     $('#adm-marca').innerHTML = `${logoHTML(A.D.config)}<span>${esc(A.D.config.nome)}</span>`;
+    if (A.D.avisoSeguranca && !Api.demo) { const av = $('#aviso-seg'); av.hidden = false; av.textContent = 'Segurança: a senha do painel (ADMIN_PASSWORD) é fraca ou curta. Troque no Cloudflare por uma com 12+ caracteres, misturando letras, números e símbolos.'; }
     renderAba();
   }
   async function recarregar() { A.D = await Api.admin.dados(); aplicarMarca(A.D.config, true); const mm = $('#adm-marca'); if (mm) mm.innerHTML = `${logoHTML(A.D.config)}<span>${esc(A.D.config.nome)}</span>`; }
@@ -852,7 +1067,7 @@
     $$('#abas [data-aba]').forEach(b => b.setAttribute('aria-current', b.dataset.aba === A.tab ? 'page' : 'false'));
     const ativa = $('#abas [aria-current=page]'); if (ativa) ativa.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     $('#adm-main').onclick = null; $('#adm-main').onchange = null; $('#adm-main').oninput = null;
-    ({ agenda: abaAgenda, financeiro: abaFinanceiro, despesas: abaDespesas, estoque: abaEstoque, relatorios: abaRelatorios, barbeiros: abaBarbeiros, servicos: abaServicos, folgas: abaFolgas, config: abaConfig })[A.tab]();
+    ({ agenda: abaAgenda, clientes: abaClientes, planos: abaPlanos, financeiro: abaFinanceiro, despesas: abaDespesas, estoque: abaEstoque, relatorios: abaRelatorios, barbeiros: abaBarbeiros, servicos: abaServicos, folgas: abaFolgas, config: abaConfig })[A.tab]();
   }
 
   // ---------------------------------------------------------- agenda
@@ -869,9 +1084,14 @@
       <div id="ag-conteudo"><p class="carregando">Carregando…</p></div>`;
     m.querySelectorAll('[data-d]').forEach(b => b.onclick = () => { const n = Number(b.dataset.d); A.data = n ? U.addDias(A.data, n) : U.hojeISO(); abaAgenda(); });
     $('#ag-data').onchange = e => { if (e.target.value) { A.data = e.target.value; abaAgenda(); } };
-    $('#novo-ag').onclick = () => modalNovoAgendamento({ barbeiros: A.D.barbeiros, servicos: A.D.servicos, config: A.D.config, dataInicial: A.data, criar: d => Api.admin.balcao(d), depois: r => { A.data = r.data; A.tab = 'agenda'; renderAba(); } });
+    $('#novo-ag').onclick = () => novoAgAdmin({ dataInicial: A.data });
     $('#fechar-dia').onclick = () => modalFechar({ b: { data: A.data, dataFim: A.data, diaInteiro: true, barbeiroId: '' }, barbeiros: A.D.barbeiros, salvar: d => Api.admin.salvarBloqueio(d), depois: async () => { await recarregar(); renderAba(); } });
     seguro(atualizarAgenda);
+  }
+  async function novoAgAdmin({ dataInicial, cliente } = {}) {
+    let cls = [];
+    try { cls = await Api.admin.clientes(); } catch (e) { if (e.auth) return telaLogin(); }
+    modalNovoAgendamento({ barbeiros: A.D.barbeiros, servicos: A.D.servicos, config: A.D.config, dataInicial: dataInicial || U.hojeISO(), clientes: cls, cliente, criar: d => Api.admin.balcao(d), depois: r => { A.data = r.data; A.tab = 'agenda'; renderAba(); window.scrollTo(0, 0); } });
   }
   async function atualizarAgenda() { A.ags = await Api.admin.agendamentos(A.data, A.data); desenharAgenda(); }
 
@@ -895,7 +1115,7 @@
       ${cols.length ? `<div class="colunas">${cols.map(b => {
         const h = (b.horarios || [])[dow];
         const lista = A.ags.filter(a => a.barbeiroId === b.id).sort((x, y) => x.inicio - y.inicio);
-        return `<section class="coluna"><header>${avatar(b)}<div><strong>${esc(b.nome)}</strong><span>${h && h.aberto ? `${h.inicio}–${h.fim}${h.pausaInicio ? ` · pausa ${h.pausaInicio}–${h.pausaFim}` : ''}` : 'Folga neste dia'}</span></div></header>
+        return `<section class="coluna"><header>${avatar(b)}<div><strong>${esc(b.nome)}</strong><span>${h && h.aberto ? `${h.inicio}–${h.fim}` : 'Folga neste dia'}</span></div></header>
           ${lista.length ? `<ol class="ags">${lista.map(itemAg).join('')}</ol>` : '<p class="vazio">Nenhum agendamento.</p>'}</section>`;
       }).join('')}</div>` : '<p class="vazio">Cadastre um barbeiro na aba Barbeiros para começar.</p>'}`;
     box.onclick = e => {
@@ -936,11 +1156,11 @@
     }
     return `<li class="ag st-${a.status}">
       <time>${U.toHora(a.inicio)}<small>${U.toHora(a.fim)}</small></time>
-      <div class="ag-info"><strong>${esc(a.clienteNome)} ${chip(a)}</strong>
-        <span>${esc(a.servicosNome)} · ${U.dinheiro(a.total)}</span>
+      <div class="ag-info"><strong>${esc(a.clienteNome)} ${chip(a)}${chipsExtras(a)}</strong>
+        <span>${esc(a.servicosNome)} · ${a.plano && !a.total ? 'no plano' : U.dinheiro(a.total)}</span>
         <span class="tel">${esc(U.fone(a.clienteTelefone))} · ${ORIGENS[a.origem] || 'Site'}${(a.anexos || []).length ? ` · ${a.anexos.length} anexo(s)` : ''}</span>
         ${a.obs ? `<em>“${esc(a.obs)}”</em>` : ''}${linhaComanda(a)}${linhaPag(a, barbDe(a.barbeiroId))}</div>
-      <div class="ag-acoes">${b.join('')}${menuMais(mais)}</div></li>`;
+      <div class="ag-acoes">${b.join('')}${btnConfirmarWhats(a, A.D.config)}${menuMais(mais)}</div></li>`;
   }
 
   function modalDetalhes(a, depois) {
@@ -953,7 +1173,8 @@
         <dl class="ok-det det">
           <dt>Quando</dt><dd>${fmtDataLonga(a.data)}, ${U.toHora(a.inicio)}–${U.toHora(a.fim)}</dd>
           <dt>Barbeiro</dt><dd>${esc(a.barbeiroNome)}</dd>
-          <dt>Serviço</dt><dd>${esc(a.servicosNome)} · tabela ${U.dinheiro(a.total)}</dd>
+          <dt>Serviço</dt><dd>${esc(a.servicosNome)} · ${a.plano ? `plano ${esc(a.plano.planoNome)} (tabela ${U.dinheiro(a.plano.valorReferencia)})${a.total ? ' + ' + U.dinheiro(a.total) : ''}` : 'tabela ' + U.dinheiro(a.total)}</dd>
+          ${a.avisadoEm ? `<dt>WhatsApp</dt><dd>Confirmação enviada ${a.avisadoPor === 'automatico' ? 'automaticamente ' : ''}em ${fmtCurta(a.avisadoEm)}</dd>` : ''}
           ${(a.itens || []).length ? `<dt>Comanda</dt><dd>${a.itens.map(i => `${i.qtd}× ${esc(i.nome)} (${U.dinheiro(i.preco * i.qtd)})`).join('<br>')}</dd>` : ''}
           <dt>Origem</dt><dd>${ORIGENS[a.origem] || 'Site'}</dd>
           ${a.obs ? `<dt>Obs. do cliente</dt><dd>${esc(a.obs)}</dd>` : ''}
@@ -986,47 +1207,61 @@
   // ------------------------------------------------------- financeiro
   function abaFinanceiro() {
     const m = $('#adm-main');
-    m.innerHTML = `<div class="barra">${navMes('nav-f', A.mesFin)}<button class="btn" id="novo-pg" type="button">+ Registrar pagamento</button></div><div id="f-cont"><p class="carregando">Carregando…</p></div>`;
+    m.innerHTML = `<div class="barra">${navMes('nav-f', A.mesFin)}<button class="btn" id="novo-pg" type="button">+ Lançamento ao barbeiro</button></div><div id="f-cont"><p class="carregando">Carregando…</p></div>`;
     $$('#nav-f [data-m]').forEach(b => b.onclick = () => { A.mesFin = U.addMes(A.mesFin, Number(b.dataset.m)); abaFinanceiro(); });
     let F = null, ags = [];
     $('#novo-pg').onclick = () => modalPagamento({}, F, abaFinanceiro);
     seguro(async () => {
       const [ini, fim] = U.limitesMes(A.mesFin);
-      let desp;
-      [F, ags, desp] = await Promise.all([Api.admin.financeiro(A.mesFin), Api.admin.agendamentos(ini, fim), Api.admin.despesas(ini, fim)]);
+      let desp, cobs;
+      [F, ags, desp, cobs] = await Promise.all([Api.admin.financeiro(A.mesFin), Api.admin.agendamentos(ini, fim), Api.admin.despesas(ini, fim), Api.admin.cobrancas(ini, fim)]);
+      const planosPagos = cobs.filter(c => c.status === 'paga' && c.pagoEm >= ini && c.pagoEm <= fim);
+      const recPlanos = U.soma(planosPagos.map(c => c.valor));
+      const cobsPend = cobs.filter(c => c.status === 'pendente');
       const box = $('#f-cont'); if (!box) return;
       const R = F.resumo, tot = k => U.soma(R.map(r => r[k]));
       const aConferir = ags.filter(a => a.status === 'concluido' && !a.conferido);
-      const totDesp = U.soma(desp.map(d => d.valor)), fat = tot('produzido'), com = tot('comissao');
+      const totDesp = U.soma(desp.map(d => d.valor)), fat = tot('produzido'), com = tot('comissao'), sal = tot('creditos');
       box.innerHTML = `<section class="bloco resultado"><h3>Resultado do mês</h3><div class="kpis kpis-6">
-          <div><span>Faturamento</span><b>${U.dinheiro(fat)}</b></div>
-          <div><span>Comissões</span><b>− ${U.dinheiro(com)}</b></div>
+          <div><span>Atendimentos e comanda</span><b>${U.dinheiro(fat)}</b></div>
+          <div><span>Mensalidades recebidas</span><b>${U.dinheiro(recPlanos)}</b></div>
+          <div><span>Comissões${sal ? ' + salários' : ''}</span><b>− ${U.dinheiro(com + sal)}</b></div>
           <div><span>Despesas</span><b>− ${U.dinheiro(totDesp)}</b></div>
-          <div class="destaque"><span>Lucro estimado</span><b>${U.dinheiro(fat - com - totDesp)}</b></div>
+          <div class="destaque"><span>Lucro estimado</span><b>${U.dinheiro(fat + recPlanos - com - sal - totDesp)}</b></div>
           <div><span>Falta pagar aos barbeiros</span><b>${U.dinheiro(U.soma(R.filter(r => r.aPagar > 0).map(r => r.aPagar)))}</b></div>
           <div><span>A conferir</span><b>${aConferir.length}</b></div></div></section>
-        <section class="bloco"><h3>Comissões por barbeiro</h3>
-        ${R.length ? `<table class="tabela stack"><thead><tr><th>Barbeiro</th><th class="num">Atend.</th><th class="num">Produzido</th><th class="num">Comissão</th><th class="num">Saldo anterior</th><th class="num">Pago no mês</th><th class="num">A pagar</th><th></th></tr></thead><tbody>
-          ${R.map(r => `<tr><td><strong>${esc(r.nome)}</strong>${r.comissaoPct != null ? ` <small>${r.comissaoPct}%</small>` : ''}</td><td class="num">${r.atendimentos}</td><td class="num">${U.dinheiro(r.produzido)}</td><td class="num">${U.dinheiro(r.comissao)}</td><td class="num">${U.dinheiro(r.anterior)}</td><td class="num">${U.dinheiro(r.pago)}</td><td class="num"><b class="${r.aPagar > 0 ? 'deve' : ''}">${U.dinheiro(r.aPagar)}</b></td>
-          <td class="acoes"><button class="btn btn-sm" data-pagar="${esc(r.barbeiroId)}" type="button">Pagar</button><button class="btn btn-sec btn-sm" data-extrato="${esc(r.barbeiroId)}" type="button">Extrato</button></td></tr>`).join('')}
+        <section class="bloco"><h3>Mensalidades dos planos <small>${cobsPend.length ? cobsPend.length + ' em aberto' : ''}</small></h3>
+        ${cobs.length ? `<table class="tabela stack"><thead><tr><th>Vencimento</th><th>Cliente</th><th>Plano</th><th class="num">Valor</th><th>Situação</th><th>Comprovante</th><th></th></tr></thead><tbody>
+          ${cobs.map(c => `<tr><td>${fmtCurta(c.vencimento)}</td><td>${esc(c.clienteNome)}</td><td>${esc(c.planoNome)}</td><td class="num">${U.dinheiro(c.valor)}</td><td>${chipCobranca(c)}</td>
+          <td>${c.status === 'paga' ? `<button class="link" type="button" data-arq-cb="${esc(c.id)}">${(c.anexos || []).length ? `Ver (${c.anexos.length})` : '+ Anexar'}</button>` : '—'}</td>
+          <td class="acoes">${c.status === 'pendente' ? `<button class="btn btn-sm" type="button" data-pagar-cb="${esc(c.id)}">Receber</button>` : c.status === 'paga' ? `<button class="btn btn-sec btn-sm" type="button" data-estornar-cb="${esc(c.id)}">Desfazer</button>` : ''}</td></tr>`).join('')}
+          </tbody></table>` : '<p class="vazio">Nenhuma mensalidade neste mês. Cadastre planos e assine clientes nas abas Planos e Clientes.</p>'}</section>
+        <section class="bloco"><h3>Barbeiros: comissão, salário e descontos</h3>
+        ${R.length ? `<table class="tabela stack"><thead><tr><th>Barbeiro</th><th class="num">Atend.</th><th class="num">Produzido</th><th class="num">Comissão</th><th class="num">Salário / bônus</th><th class="num">Saldo anterior</th><th class="num">Pago / descontado</th><th class="num">A pagar</th><th></th></tr></thead><tbody>
+          ${R.map(r => `<tr><td><strong>${esc(r.nome)}</strong>${r.comissaoPct != null ? ` <small>${r.comissaoPct}%</small>` : ''}${r.salarioFixo ? `<br><small>salário ${U.dinheiro(r.salarioFixo)}/mês</small>` : ''}</td><td class="num">${r.atendimentos}</td><td class="num">${U.dinheiro(r.produzido)}</td><td class="num">${U.dinheiro(r.comissao)}</td><td class="num">${U.dinheiro(r.creditos || 0)}</td><td class="num">${U.dinheiro(r.anterior)}</td><td class="num">${U.dinheiro(r.pago)}</td><td class="num"><b class="${r.aPagar > 0 ? 'deve' : ''}">${U.dinheiro(r.aPagar)}</b></td>
+          <td class="acoes"><button class="btn btn-sm" data-pagar="${esc(r.barbeiroId)}" type="button">Lançar</button><button class="btn btn-sec btn-sm" data-extrato="${esc(r.barbeiroId)}" type="button">Extrato</button></td></tr>`).join('')}
           </tbody></table>` : '<p class="vazio">Sem movimento neste mês.</p>'}</section>
-        <section class="bloco"><h3>Pagamentos e vales do mês</h3>
+        <section class="bloco"><h3>Lançamentos do mês <small>pagamentos, vales, descontos, salário e bônus</small></h3>
         ${F.pagamentos.length ? `<table class="tabela stack"><thead><tr><th>Data</th><th>Barbeiro</th><th>Tipo</th><th>Forma</th><th class="num">Valor</th><th>Obs.</th><th>Comprovante</th><th></th></tr></thead><tbody>
-          ${F.pagamentos.map(p => `<tr><td>${fmtCurta(p.data)}</td><td>${esc(p.barbeiroNome)}</td><td>${p.tipo === 'vale' ? 'Vale' : 'Pagamento'}</td><td>${esc(fmtForma(p.forma))}</td><td class="num">${U.dinheiro(p.valor)}</td><td>${esc(p.obs || '—')}</td>
+          ${F.pagamentos.map(p => `<tr><td>${fmtCurta(p.data)}</td><td>${esc(p.barbeiroNome)}</td><td>${nomeLanc(p.tipo)}</td><td>${U.sinalLanc(p.tipo) > 0 ? '—' : esc(fmtForma(p.forma))}</td><td class="num">${U.sinalLanc(p.tipo) > 0 ? '+ ' : '− '}${U.dinheiro(p.valor)}</td><td>${esc(p.obs || '—')}</td>
           <td><button class="link" type="button" data-arq-pg="${esc(p.id)}">${(p.anexos || []).length ? `Ver (${p.anexos.length})` : '+ Anexar'}</button></td>
           <td class="acoes"><button class="btn btn-sec btn-sm perigo" data-exc-pg="${esc(p.id)}" type="button">Excluir</button></td></tr>`).join('')}
           </tbody></table>` : '<p class="vazio">Nenhum pagamento registrado neste mês.</p>'}</section>
         <section class="bloco"><h3>Atendimentos a conferir <small>${aConferir.length}</small></h3>
         ${aConferir.length ? `<table class="tabela stack"><thead><tr><th>Data</th><th>Barbeiro</th><th>Cliente</th><th>Pagamento</th><th class="num">Valor</th><th></th></tr></thead><tbody>
-          ${aConferir.map(a => { const p = U.pagDe(a, barbDe(a.barbeiroId)); return `<tr><td>${fmtCurta(a.data)} ${U.toHora(a.inicio)}</td><td>${esc(a.barbeiroNome)}</td><td>${esc(a.clienteNome)}<br><small>${esc(a.servicosNome)}${(a.itens || []).length ? ' + comanda' : ''}</small></td><td>${p.semRegistro ? '—' : esc(fmtForma(p.forma))}</td><td class="num">${U.dinheiro(p.valor)}</td><td class="acoes"><button class="btn btn-sm" data-acao="det" data-id="${esc(a.id)}" type="button">Conferir</button></td></tr>`; }).join('')}
+          ${aConferir.map(a => { const p = U.pagDe(a, barbDe(a.barbeiroId)); return `<tr><td>${fmtCurta(a.data)} ${U.toHora(a.inicio)}</td><td>${esc(a.barbeiroNome)}</td><td>${esc(a.clienteNome)}<br><small>${esc(a.servicosNome)}${(a.itens || []).length ? ' + comanda' : ''}</small>${p.desconto > 0 ? `<br><span class="chip st-faltou">Desconto ${U.dinheiro(p.desconto)}${p.obs ? ': ' + esc(p.obs) : ''}</span>` : ''}</td><td>${p.semRegistro ? '—' : esc(fmtForma(p.forma))}</td><td class="num">${U.dinheiro(p.valor)}</td><td class="acoes"><button class="btn btn-sm" data-acao="det" data-id="${esc(a.id)}" type="button">Conferir</button></td></tr>`; }).join('')}
           </tbody></table>` : '<p class="vazio">Tudo conferido neste mês.</p>'}</section>
-        <p class="ajuda">Lucro estimado = faturamento (serviços + comanda) − comissões − despesas lançadas no mês (aba Despesas). A pagar = saldo anterior + comissão do mês − pagamentos e vales.</p>`;
+        <p class="ajuda">Lucro estimado = atendimentos e comanda + mensalidades recebidas − comissões e salários − despesas do mês. A pagar ao barbeiro = saldo anterior + comissão + salário + bônus − pagamentos − vales − descontos. Serviço feito pelo plano gera comissão sobre o valor de tabela.</p>`;
       box.onclick = e => {
+        const pcb = e.target.closest('[data-pagar-cb]'), ecb = e.target.closest('[data-estornar-cb]'), acb = e.target.closest('[data-arq-cb]');
+        if (pcb) return modalReceber(cobs.find(c => c.id === pcb.dataset.pagarCb), abaFinanceiro);
+        if (ecb) return confirmar('Desfazer o recebimento desta mensalidade? Ela volta a ficar em aberto.', 'Desfazer', false).then(ok => ok && seguro(async () => { await Api.admin.estornarCobranca(ecb.dataset.estornarCb); toast('Mensalidade em aberto de novo.'); abaFinanceiro(); }));
+        if (acb) { const c = cobs.find(x => x.id === acb.dataset.arqCb); return modalArquivos(`Comprovante — ${c.clienteNome}, ${c.planoNome}`, { lista: c.anexos, editavel: true, anexar: f => Api.admin.anexar('cobrancas', c.id, f), abrir: an => Api.admin.anexo('cobrancas', c.id, an), excluir: an => Api.admin.excluirAnexo('cobrancas', c.id, an) }, abaFinanceiro); }
         const pg = e.target.closest('[data-pagar]'), ex = e.target.closest('[data-extrato]'), del = e.target.closest('[data-exc-pg]'), arq = e.target.closest('[data-arq-pg]');
         if (pg) return modalPagamento({ barbeiroId: pg.dataset.pagar }, F, abaFinanceiro);
         if (ex) { A.relB = ex.dataset.extrato; A.mesRel = A.mesFin; A.tab = 'relatorios'; return renderAba(); }
         if (arq) { const p = F.pagamentos.find(x => x.id === arq.dataset.arqPg); return modalArquivos(`Comprovante — pagamento de ${p.barbeiroNome}`, { lista: p.anexos, editavel: true, anexar: f => Api.admin.anexar('pagamentos', p.id, f), abrir: an => Api.admin.anexo('pagamentos', p.id, an), excluir: an => Api.admin.excluirAnexo('pagamentos', p.id, an) }, abaFinanceiro); }
-        if (del) return confirmar('Excluir este pagamento? O valor volta para "a pagar" e o comprovante é apagado.').then(ok => ok && seguro(async () => { await Api.admin.excluirPagamento(del.dataset.excPg); toast('Pagamento excluído.'); abaFinanceiro(); }));
+        if (del) return confirmar('Excluir este lançamento? O saldo do barbeiro é recalculado e o comprovante é apagado.').then(ok => ok && seguro(async () => { await Api.admin.excluirPagamento(del.dataset.excPg); toast('Pagamento excluído.'); abaFinanceiro(); }));
         acaoAg(e, ags, abaFinanceiro);
       };
     });
@@ -1039,26 +1274,34 @@
     const hoje = U.hojeISO(), [ini, fim] = U.limitesMes(A.mesFin);
     const dataPad = hoje >= ini && hoje <= fim ? hoje : fim < hoje ? fim : ini;
     modal({
-      titulo: 'Registrar pagamento ao barbeiro', botao: 'Registrar',
+      titulo: 'Lançamento ao barbeiro', botao: 'Registrar',
       corpo: `<div class="campos">
         <label class="full">Barbeiro<select name="barb">${bs.map(b => `<option value="${esc(b.id)}"${b.id === id0 ? ' selected' : ''}>${esc(b.nome)}</option>`).join('')}</select></label>
-        <label>Tipo<select name="tipo"><option value="pagamento">Pagamento de comissão</option><option value="vale">Vale / adiantamento</option></select></label>
+        <label>Tipo<select name="tipo">${Object.entries(U.TIPOS_LANC).map(([k, [n, sn]]) => `<option value="${k}"${(p.tipo || 'pagamento') === k ? ' selected' : ''}>${n} (${sn > 0 ? 'soma' : 'desconta'})</option>`).join('')}</select></label>
         <label>Data<input type="date" name="data" value="${dataPad}" required></label>
         <label>Valor (R$)<input type="number" name="valor" step="0.01" min="0.01" inputmode="decimal" value="${saldo(id0) || ''}" required></label>
-        <label>Forma<select name="forma"><option value="pix">Pix</option><option value="dinheiro">Dinheiro</option><option value="outro">Transferência / outro</option></select></label>
-        <label class="full">Observação <i>(opcional)</i><input name="obs" maxlength="200" placeholder="Ex.: fechamento da 1ª quinzena"></label>
-        <label class="full">Comprovante <i>(opcional — foto ou PDF)</i><input type="file" name="arq" accept="image/*,application/pdf" multiple></label></div>
-        <p class="ajuda" id="pg-saldo"></p>`,
+        <label class="so-saida">Forma<select name="forma"><option value="pix">Pix</option><option value="dinheiro">Dinheiro</option><option value="outro">Transferência / outro</option></select></label>
+        <label class="full">Observação <i>(opcional)</i><input name="obs" maxlength="200" placeholder="Ex.: fechamento da quinzena, falta sem aviso, meta batida"></label>
+        <label class="full so-saida">Comprovante <i>(opcional — foto ou PDF)</i><input type="file" name="arq" accept="image/*,application/pdf" multiple></label></div>
+        <p class="ajuda" id="pg-tipo"></p><p class="ajuda" id="pg-saldo"></p>`,
       aoAbrir(f) {
+        const AJ = { pagamento: 'Dinheiro que você pagou ao barbeiro. Abate do saldo.', vale: 'Adiantamento. Abate do saldo do mês.', desconto: 'Cobrança do barbeiro (ex.: produto que ele pegou, multa, falta). Diminui o que ele tem a receber.', salario: 'Salário fixo do mês. Soma ao que ele tem a receber (além da comissão).', bonus: 'Prêmio ou meta. Soma ao que ele tem a receber.' };
+        const salarioDe = id => Number((bs.find(b => b.id === id) || {}).salarioFixo) || 0;
+        const ajusta = () => {
+          const t = f.tipo.value, saida = t === 'pagamento' || t === 'vale';
+          $$('.so-saida', f).forEach(l => (l.hidden = !saida));
+          $('#pg-tipo', f).textContent = AJ[t] || '';
+          if (t === 'pagamento') f.valor.value = saldo(f.barb.value) || ''; else if (t === 'salario') f.valor.value = salarioDe(f.barb.value) || ''; else f.valor.value = '';
+        };
         const mostra = () => { $('#pg-saldo', f).textContent = F ? `Saldo a pagar de ${(bs.find(b => b.id === f.barb.value) || {}).nome || ''} em ${fmtMes(A.mesFin)}: ${U.dinheiro(saldo(f.barb.value))}` : ''; };
-        f.barb.onchange = () => { f.valor.value = saldo(f.barb.value) || ''; mostra(); }; mostra();
+        f.barb.onchange = () => { ajusta(); mostra(); }; f.tipo.onchange = ajusta; ajusta(); mostra();
       },
       async aoEnviar(f) {
         if (!(Number(f.valor.value) > 0)) throw new Error('Informe o valor.');
         const pg = await Api.admin.salvarPagamento({ barbeiroId: f.barb.value, tipo: f.tipo.value, data: f.data.value, valor: Number(f.valor.value), forma: f.forma.value, obs: f.obs.value.trim() });
         let falhou = 0;
         for (const arq of f.arq.files) { try { await Api.admin.anexar('pagamentos', pg.id, await comprimir(arq)); } catch (e) { falhou++; toast(e.message, 'erro'); } }
-        if (!falhou) toast('Pagamento registrado.');
+        if (!falhou) toast(nomeLanc(f.tipo.value) + ' registrado.');
         depois();
       },
     });
@@ -1150,7 +1393,7 @@
         <label class="busca">Buscar<input id="es-busca" type="search" value="${esc(E.busca)}" placeholder="Nome do produto"></label>
         <label class="check"><input type="checkbox" id="es-baixo"${E.baixo ? ' checked' : ''}> Só abaixo do mínimo</label></div>
       ${lista.length ? `<table class="tabela stack"><thead><tr><th>Produto</th><th>Categoria</th><th class="num">Venda</th><th class="num">Custo</th><th class="num">Margem</th><th class="num">Estoque</th><th></th></tr></thead><tbody>
-        ${lista.map(p => `<tr class="${p.ativo ? '' : 'inativo'}"><td><strong>${esc(p.nome)}</strong>${p.comissao ? `<br><small>comissão ${p.comissao}% ao barbeiro</small>` : ''}</td><td>${esc(U.CATEGORIAS_PRODUTO[p.categoria] || p.categoria)}</td>
+        ${lista.map(p => `<tr class="${p.ativo ? '' : 'inativo'}"><td><strong>${esc(p.nome)}</strong>${U.geraComissao(p) && p.comissao ? `<br><small>comissão ${p.comissao}% ao barbeiro</small>` : '<br><small>sem comissão</small>'}</td><td>${esc(U.CATEGORIAS_PRODUTO[p.categoria] || p.categoria)}</td>
           <td class="num">${p.preco ? U.dinheiro(p.preco) : '—'}</td><td class="num">${U.dinheiro(p.custo)}</td><td class="num">${p.preco ? pct(p.preco - p.custo, p.preco) : '—'}</td>
           <td class="num">${p.controlaEstoque ? `<b class="${p.estoque <= p.estoqueMinimo ? 'deve' : ''}">${p.estoque}</b> <small>${esc(p.unidade || 'un.')}${p.estoqueMinimo ? ' · mín. ' + p.estoqueMinimo : ''}</small>` : '<small>não controla</small>'}</td>
           <td class="acoes">${p.controlaEstoque ? `<button class="btn btn-sm" data-mov="entrada" data-id="${esc(p.id)}" type="button">Entrada</button>` : ''}${menuMais([
@@ -1199,7 +1442,8 @@
   }
 
   function modalProduto(p0) {
-    const p = p0 || { nome: '', categoria: 'bebida', preco: '', custo: '', comissao: 0, controlaEstoque: true, estoqueMinimo: 0, unidade: 'un.', ativo: true };
+    const p = p0 || { nome: '', categoria: 'bebida', preco: '', custo: '', comissao: 10, geraComissao: false, controlaEstoque: true, estoqueMinimo: 0, unidade: 'un.', ativo: true };
+    const gera = U.geraComissao(p);
     modal({
       titulo: p0 ? 'Editar produto' : 'Novo produto', largo: true,
       corpo: `<div class="campos">
@@ -1208,6 +1452,7 @@
         <label>Unidade<input name="unidade" maxlength="12" value="${esc(p.unidade || 'un.')}" placeholder="un., cx, ml"></label>
         <label>Preço de venda (R$)<input name="preco" type="number" step="0.01" min="0" inputmode="decimal" value="${p.preco}"></label>
         <label>Custo (R$)<input name="custo" type="number" step="0.01" min="0" inputmode="decimal" value="${p.custo}"></label>
+        <label class="check full"><input type="checkbox" name="gera"${gera ? ' checked' : ''}> <b>Gera comissão</b> para o barbeiro quando vendido na comanda <i>(ex.: pomada sim; água e refrigerante não)</i></label>
         <label>Comissão do barbeiro (%)<input name="comissao" type="number" step="0.5" min="0" max="100" value="${p.comissao || 0}"></label>
         <label>Estoque mínimo<input name="minimo" type="number" min="0" value="${p.estoqueMinimo || 0}"></label>
         ${p0 ? '' : '<label>Estoque inicial<input name="inicial" type="number" min="0" value="0"></label>'}
@@ -1216,7 +1461,7 @@
         <p class="ajuda">“Insumo” é material de uso interno (lâmina, toalha, produto de lavatório): controla estoque mas não aparece na comanda do barbeiro. A quantidade em estoque muda pelos botões Entrada / Saída / Ajuste.</p>`,
       async aoEnviar(f) {
         if (!f.nome.value.trim()) throw new Error('Informe o nome.');
-        await Api.admin.salvarProduto({ ...(p0 || {}), nome: f.nome.value.trim(), categoria: f.categoria.value, unidade: f.unidade.value.trim(), preco: Number(f.preco.value) || 0, custo: Number(f.custo.value) || 0, comissao: Number(f.comissao.value) || 0, estoqueMinimo: Number(f.minimo.value) || 0, estoqueInicial: f.inicial ? Number(f.inicial.value) || 0 : 0, controlaEstoque: f.controla.checked, ativo: f.ativo.checked, ordem: p0 ? p0.ordem : A.D.produtos.length });
+        await Api.admin.salvarProduto({ ...(p0 || {}), nome: f.nome.value.trim(), categoria: f.categoria.value, unidade: f.unidade.value.trim(), preco: Number(f.preco.value) || 0, custo: Number(f.custo.value) || 0, comissao: Number(f.comissao.value) || 0, geraComissao: f.gera.checked, estoqueMinimo: Number(f.minimo.value) || 0, estoqueInicial: f.inicial ? Number(f.inicial.value) || 0 : 0, controlaEstoque: f.controla.checked, ativo: f.ativo.checked, ordem: p0 ? p0.ordem : A.D.produtos.length });
         await recarregar(); abaEstoque(); toast('Produto salvo.');
       },
     });
@@ -1380,7 +1625,7 @@
   }
 
   function modalBarbeiro(b0) {
-    const padrao = [0, 1, 2, 3, 4, 5, 6].map(i => ({ aberto: i !== 0, inicio: '09:00', fim: i === 6 ? '17:00' : '19:00', pausaInicio: i === 6 ? '' : '12:00', pausaFim: i === 6 ? '' : '13:00' }));
+    const padrao = [0, 1, 2, 3, 4, 5, 6].map(i => ({ aberto: i !== 0, inicio: '09:00', fim: i === 6 ? '17:00' : '19:00' }));
     const b = b0 ? JSON.parse(JSON.stringify(b0)) : { id: '', nome: '', bio: '', foto: '', ativo: true, comissao: 50, servicos: [], horarios: padrao, ordem: A.D.barbeiros.length };
     const corpo = `<div class="foto-campo"><div id="b-prev">${avatar(b, 'av av-xg')}</div>
         <div><label class="btn btn-sec btn-sm">Escolher foto<input type="file" accept="image/*" id="b-foto" hidden></label>
@@ -1389,6 +1634,7 @@
         <label>Nome<input name="nome" maxlength="60" required value="${esc(b.nome)}"></label>
         <label>Descrição curta<input name="bio" maxlength="140" placeholder="Ex.: especialista em degradê" value="${esc(b.bio)}"></label>
         <label>Comissão sobre serviços (%)<input name="comissao" type="number" min="0" max="100" step="0.5" value="${U.pctComissao(b)}" required></label>
+        <label>Salário fixo mensal (R$) <i>(opcional)</i><input name="salario" type="number" min="0" step="0.01" inputmode="decimal" value="${b.salarioFixo || ''}" placeholder="0,00"></label>
         <label class="check"><input type="checkbox" name="ativo"${b.ativo ? ' checked' : ''}> Ativo — aparece no site e recebe agendamentos</label>
       </div>
       <h4>Acesso à área do barbeiro</h4>
@@ -1403,8 +1649,8 @@
       <h4>Horário de atendimento</h4>
       <div class="horarios">${ORDEM_SEMANA.map(i => { const h = b.horarios[i] || padrao[i]; return `<div class="hr-linha">
         <label class="check"><input type="checkbox" name="ab${i}"${h.aberto ? ' checked' : ''}> ${DIAS_C[i]}</label>
-        <input type="time" name="in${i}" value="${h.inicio}" aria-label="${DIAS[i]} início"><span>às</span><input type="time" name="fi${i}" value="${h.fim}" aria-label="${DIAS[i]} fim">
-        <span class="pz">pausa</span><input type="time" name="pi${i}" value="${h.pausaInicio || ''}" aria-label="${DIAS[i]} pausa início"><span>às</span><input type="time" name="pf${i}" value="${h.pausaFim || ''}" aria-label="${DIAS[i]} pausa fim"></div>`; }).join('')}</div>
+        <input type="time" name="in${i}" value="${h.inicio}" aria-label="${DIAS[i]} início"><span>às</span><input type="time" name="fi${i}" value="${h.fim}" aria-label="${DIAS[i]} fim"></div>`; }).join('')}</div>
+      <p class="ajuda">Sem horário de almoço fixo: para pausar, use "Fechar agenda → Por minutos" no dia (15 min, 1h…).</p>
       <button type="button" class="link" id="copiar-seg">Copiar horário de segunda para terça a sexta</button>`;
     modal({
       titulo: b0 ? 'Editar barbeiro' : 'Novo barbeiro', corpo, largo: true,
@@ -1413,7 +1659,7 @@
         $('#b-rem', f).onclick = () => { b.foto = ''; $('#b-prev', f).innerHTML = avatar({ ...b, nome: f.nome.value || b.nome }, 'av av-xg'); };
         f.nome.addEventListener('input', () => { if (!b0 || !b0.usuario) f.usuario.value = U.limparUsuario(f.nome.value.split(' ')[0]); });
         f.usuario.addEventListener('input', () => { const v = U.limparUsuario(f.usuario.value); if (v !== f.usuario.value) f.usuario.value = v; });
-        $('#copiar-seg', f).onclick = () => { [2, 3, 4, 5].forEach(i => { ['ab', 'in', 'fi', 'pi', 'pf'].forEach(k => { const o = f[k + '1'], d = f[k + i]; if (k === 'ab') d.checked = o.checked; else d.value = o.value; }); }); toast('Copiado para terça a sexta.'); };
+        $('#copiar-seg', f).onclick = () => { [2, 3, 4, 5].forEach(i => { ['ab', 'in', 'fi'].forEach(k => { const o = f[k + '1'], d = f[k + i]; if (k === 'ab') d.checked = o.checked; else d.value = o.value; }); }); toast('Copiado para terça a sexta.'); };
       },
       async aoEnviar(f) {
         if (!f.nome.value.trim()) throw new Error('Informe o nome.');
@@ -1422,10 +1668,10 @@
         const senha = f.senha.value;
         const usuario = U.limparUsuario(f.usuario.value);
         if (senha) { const fraca = U.senhaFraca(senha); if (fraca) throw new Error(fraca); if (usuario.length < 3) throw new Error('Defina um usuário com pelo menos 3 letras ou números.'); }
-        const horarios = [0, 1, 2, 3, 4, 5, 6].map(i => ({ aberto: f['ab' + i].checked, inicio: f['in' + i].value || '09:00', fim: f['fi' + i].value || '18:00', pausaInicio: f['pi' + i].value, pausaFim: f['pf' + i].value }));
+        const horarios = [0, 1, 2, 3, 4, 5, 6].map(i => ({ aberto: f['ab' + i].checked, inicio: f['in' + i].value || '09:00', fim: f['fi' + i].value || '18:00' }));
         if (horarios.find(h => h.aberto && h.fim <= h.inicio)) throw new Error('Em algum dia o fim está antes do início.');
         const { temAcesso, bloqueadoAte, ultimoAcesso, ...base } = b;
-        await Api.admin.salvarBarbeiro({ ...base, usuario, nome: f.nome.value.trim(), bio: f.bio.value.trim(), ativo: f.ativo.checked, comissao: c, servicos: $$('input[name=bs]:checked', f).map(i => i.value), horarios, novaSenha: senha || undefined, removerAcesso: f.remover ? f.remover.checked : false });
+        await Api.admin.salvarBarbeiro({ ...base, usuario, nome: f.nome.value.trim(), bio: f.bio.value.trim(), ativo: f.ativo.checked, comissao: c, salarioFixo: Math.max(0, Number(f.salario.value) || 0), servicos: $$('input[name=bs]:checked', f).map(i => i.value), horarios, novaSenha: senha || undefined, removerAcesso: f.remover ? f.remover.checked : false });
         await recarregar(); abaBarbeiros(); toast(senha ? `Salvo. Passe para ele: usuário ${usuario} e a senha que você digitou.` : 'Barbeiro salvo.');
       },
     });
@@ -1459,12 +1705,13 @@
         <label class="full">Descrição <i>(opcional)</i><input name="descricao" maxlength="140" value="${esc(s.descricao)}" placeholder="Ex.: toalha quente e navalha"></label>
         <label>Duração (minutos)<input name="duracao" type="number" min="5" max="480" step="5" value="${s.duracao}" required></label>
         <label>Preço (R$)<input name="preco" type="number" min="0" step="0.01" value="${s.preco}" inputmode="decimal"></label>
+        <label class="full">Conta no plano como<select name="categoria">${Object.entries(U.CATEGORIAS_SERVICO).map(([k, n]) => `<option value="${k}"${U.categoriaServico(s) === k ? ' selected' : ''}>${n}</option>`).join('')}</select></label>
         <label class="check full"><input type="checkbox" name="ativo"${s.ativo ? ' checked' : ''}> Ativo — aparece para o cliente</label></div>`,
       async aoEnviar(f) {
         if (!f.nome.value.trim()) throw new Error('Informe o nome.');
         const dur = parseInt(f.duracao.value, 10);
         if (!(dur >= 5 && dur <= 480)) throw new Error('Duração entre 5 e 480 minutos.');
-        await Api.admin.salvarServico({ ...s, nome: f.nome.value.trim(), descricao: f.descricao.value.trim(), duracao: dur, preco: Math.max(0, Number(f.preco.value) || 0), ativo: f.ativo.checked });
+        await Api.admin.salvarServico({ ...s, nome: f.nome.value.trim(), descricao: f.descricao.value.trim(), duracao: dur, preco: Math.max(0, Number(f.preco.value) || 0), categoria: f.categoria.value, ativo: f.ativo.checked });
         await recarregar(); abaServicos(); toast('Serviço salvo.');
       },
     });
@@ -1513,6 +1760,16 @@
         <label>Agenda aberta para os próximos<select name="diasAFrente">${[7, 14, 21, 30, 45, 60, 90].map(v => `<option value="${v}"${Number(c.diasAFrente) === v ? ' selected' : ''}>${v} dias</option>`).join('')}</select></label>
         <label>Fuso horário<select name="fuso">${fusos.map(([v, n]) => `<option value="${v}"${c.fuso === v ? ' selected' : ''}>${n}</option>`).join('')}</select></label>
       </div><p class="ajuda">O horário de funcionamento é o de cada barbeiro (aba Barbeiros). A senha do painel fica no Cloudflare, no secret ADMIN_PASSWORD.</p></section>
+      <section class="card"><h3>Clientes e planos</h3><div class="campos">
+        <label>Cliente pode cancelar pelo site até<select name="cancelarAte">${[[0, 'A qualquer momento'], [60, '1 hora antes'], [120, '2 horas antes'], [240, '4 horas antes'], [720, '12 horas antes'], [1440, '1 dia antes'], [2880, '2 dias antes']].map(([v, n]) => `<option value="${v}"${Number(c.cancelarAte) === v ? ' selected' : ''}>${n}</option>`).join('')}</select></label>
+        <label>Tolerância de atraso da mensalidade<select name="toleranciaDias">${[0, 3, 5, 7, 10, 15].map(v => `<option value="${v}"${Number(c.toleranciaDias) === v ? ' selected' : ''}>${v ? v + ' dias' : 'Nenhuma'}</option>`).join('')}</select></label>
+        <label class="check full"><input type="checkbox" name="faltaConsome"${c.faltaConsome !== false ? ' checked' : ''}> Falta sem aviso gasta o crédito do plano</label>
+      </div><p class="ajuda">Passou da tolerância, o plano fica suspenso: o cliente ainda agenda, mas pagando o serviço, até a mensalidade ser recebida.</p>
+      <p class="ajuda">Código de acesso por e-mail: <b>${A.D.emailConfigurado ? 'configurado' : 'não configurado'}</b>${A.D.emailConfigurado ? '' : ' — sem ele, clientes não conseguem entrar no site para agendar (veja o passo a passo do Resend)'}.</p></section>
+      <section class="card"><h3>Mensagem de confirmação no WhatsApp</h3>
+        <p class="ajuda">WhatsApp automático: <b>${A.D.whatsAutomatico ? 'ligado (API oficial da Meta)' : 'desligado'}</b>. ${A.D.whatsAutomatico ? 'A mensagem automática usa o modelo aprovado na Meta; este texto vale para o botão manual.' : 'Na agenda, o botão "Confirmar no WhatsApp" abre a conversa com esta mensagem pronta — é só tocar em enviar.'}</p>
+        <label>Texto<textarea name="msgConfirmacao" rows="7" maxlength="1000" placeholder="${esc(U.MSG_PADRAO)}">${esc(c.msgConfirmacao || '')}</textarea></label>
+        <p class="ajuda">Em branco = texto padrão. Use: {nome} {barbearia} {data} {hora} {servico} {barbeiro} {endereco} {mapa}</p></section>
       <div class="salvar"><button class="btn btn-g" type="submit">Salvar configurações</button>
       ${Api.demo ? '<button class="btn btn-sec" type="button" id="reset">Restaurar dados de exemplo</button>' : ''}</div></form>`;
     const f = $('#cfg');
@@ -1526,10 +1783,194 @@
       if (!f.nome.value.trim()) return toast('Informe o nome da barbearia.', 'erro');
       const w = U.soDigitos(f.whatsapp.value);
       seguro(async () => {
-        await Api.admin.salvarConfig({ ...c, nome: f.nome.value.trim(), cor: f.cor.value, slogan: f.slogan.value.trim(), whatsapp: w ? (w.length <= 11 ? '55' + w : w) : '', telefone: f.telefone.value.trim(), endereco: f.endereco.value.trim(), mapa: f.mapa.value.trim(), instagram: f.instagram.value.trim().replace(/^@/, ''), sobre: f.sobre.value.trim(), grade: Number(f.grade.value), antecedencia: Number(f.antecedencia.value), diasAFrente: Number(f.diasAFrente.value), fuso: f.fuso.value });
+        await Api.admin.salvarConfig({ ...c, nome: f.nome.value.trim(), cor: f.cor.value, slogan: f.slogan.value.trim(), whatsapp: w ? (w.length <= 11 ? '55' + w : w) : '', telefone: f.telefone.value.trim(), endereco: f.endereco.value.trim(), mapa: f.mapa.value.trim(), instagram: f.instagram.value.trim().replace(/^@/, ''), sobre: f.sobre.value.trim(), grade: Number(f.grade.value), antecedencia: Number(f.antecedencia.value), diasAFrente: Number(f.diasAFrente.value), fuso: f.fuso.value, cancelarAte: Number(f.cancelarAte.value), toleranciaDias: Number(f.toleranciaDias.value), faltaConsome: f.faltaConsome.checked, msgConfirmacao: f.msgConfirmacao.value.trim() });
         await recarregar(); toast('Configurações salvas.');
       });
     };
+  }
+
+  // ---------------------------------------------------------- clientes
+  const COB = { recorrente: 'Recorrente', mensal: 'Mensal (renova ao pagar)' };
+  function chipCobranca(c) {
+    if (c.status === 'paga') return `<span class="chip ok">Paga${c.pagoEm ? ' ' + fmtCurta(c.pagoEm) : ''}</span>`;
+    if (c.status === 'cancelada') return '<span class="chip st-cancelado">Cancelada</span>';
+    const atr = c.vencimento < U.hojeISO();
+    return `<span class="chip ${atr ? 'st-faltou' : 'warn'}">${atr ? 'Atrasada' : 'A vencer'}</span>`;
+  }
+  function modalReceber(c, depois) {
+    modal({
+      titulo: 'Receber mensalidade', botao: 'Confirmar recebimento',
+      corpo: `<p class="mf-resumo"><b>${esc(c.clienteNome)}</b><br>${esc(c.planoNome)} · vencimento ${fmtCurta(c.vencimento)} · <b>${U.dinheiro(c.valor)}</b></p>
+        <div class="campos"><label>Forma<select name="forma">${Object.entries(U.FORMAS).map(([k, n]) => `<option value="${k}">${n}</option>`).join('')}</select></label>
+        <label>Data do pagamento<input type="date" name="data" value="${U.hojeISO()}"></label>
+        <label class="full">Comprovante <i>(opcional)</i><input type="file" name="arq" accept="image/*,application/pdf"></label></div>`,
+      async aoEnviar(f) {
+        const cb = await Api.admin.pagarCobranca(c.id, { forma: f.forma.value, data: f.data.value });
+        if (f.arq.files[0]) { try { await Api.admin.anexar('cobrancas', cb.id, await comprimir(f.arq.files[0])); } catch (e) { toast(e.message, 'erro'); } }
+        toast('Mensalidade recebida.'); depois();
+      },
+    });
+  }
+  function abaClientes() {
+    const m = $('#adm-main');
+    A.cf = A.cf || { busca: '', filtro: '' };
+    m.innerHTML = `<div class="barra"><h2>Clientes</h2><div class="barra-acoes"><button class="btn" id="novo-cli" type="button">+ Cliente</button></div></div>
+      <div class="filtros"><input type="search" id="cli-busca" placeholder="Buscar por nome, telefone ou e-mail" value="${esc(A.cf.busca)}" aria-label="Buscar cliente">
+      <select id="cli-filtro" aria-label="Filtro"><option value="">Todos</option><option value="plano"${A.cf.filtro === 'plano' ? ' selected' : ''}>Com plano</option><option value="problema"${A.cf.filtro === 'problema' ? ' selected' : ''}>Plano suspenso / atrasado</option><option value="sem"${A.cf.filtro === 'sem' ? ' selected' : ''}>Sem plano</option></select></div>
+      <div id="cli-cont"><p class="carregando">Carregando…</p></div>`;
+    let L = [];
+    const desenha = () => {
+      const box = $('#cli-cont'); if (!box) return;
+      const q = A.cf.busca.toLowerCase().trim(), qd = U.soDigitos(q);
+      const l = L.filter(c => (!q || c.nome.toLowerCase().includes(q) || (c.email || '').includes(q) || (qd.length >= 3 && c.telefone.includes(qd)))
+        && (!A.cf.filtro || (A.cf.filtro === 'plano' ? c.plano : A.cf.filtro === 'sem' ? !c.plano : c.plano && !c.plano.ok)));
+      const comPlano = L.filter(c => c.plano).length, prob = L.filter(c => c.plano && !c.plano.ok).length;
+      box.innerHTML = `<div class="kpis"><div><span>Clientes</span><b>${L.length}</b></div><div><span>Com plano</span><b>${comPlano}</b></div><div><span>Plano com pendência</span><b class="${prob ? 'deve' : ''}">${prob}</b></div><div><span>Cadastrados pelo site</span><b>${L.filter(c => c.origem === 'site').length}</b></div></div>
+        ${l.length ? `<table class="tabela stack"><thead><tr><th>Cliente</th><th>WhatsApp</th><th>Plano</th><th class="num">Agend.</th><th class="num">Faltas</th><th class="num">Gasto</th><th>Última visita</th><th></th></tr></thead><tbody>
+        ${l.map(c => `<tr class="${c.ativo ? '' : 'inativo'}"><td><strong>${esc(c.nome)}</strong>${c.email ? `<br><small>${esc(c.email)}</small>` : ''}</td><td><a href="${esc(waLink(c.telefone, `Olá, ${c.nome.split(' ')[0]}! `))}" target="_blank" rel="noopener">${esc(U.fone(c.telefone))}</a></td>
+          <td>${c.plano ? `${esc(c.plano.planoNome)}${c.plano.ok ? '' : `<br><span class="chip st-faltou">${esc(c.plano.motivo)}</span>`}` : '—'}</td><td class="num">${c.agendamentos}</td><td class="num">${c.faltas}</td><td class="num">${U.dinheiro(c.gasto)}</td><td>${c.ultima ? fmtCurta(c.ultima) : '—'}</td>
+          <td class="acoes"><button class="btn btn-sm" type="button" data-ver="${esc(c.id)}">Abrir</button></td></tr>`).join('')}</tbody></table>`
+        : `<p class="vazio">${L.length ? 'Nenhum cliente encontrado.' : 'Nenhum cliente ainda. Eles aparecem aqui quando se cadastram no site ou quando você agenda pelo balcão.'}</p>`}`;
+    };
+    const carregar = () => seguro(async () => { L = await Api.admin.clientes(); desenha(); });
+    $('#cli-busca').oninput = e => { A.cf.busca = e.target.value; desenha(); };
+    $('#cli-filtro').onchange = e => { A.cf.filtro = e.target.value; desenha(); };
+    $('#novo-cli').onclick = () => modalEditarCliente(null, carregar);
+    m.onclick = e => { const v = e.target.closest('[data-ver]'); if (v) modalCliente(v.dataset.ver, carregar); };
+    carregar();
+  }
+  function modalEditarCliente(c, depois) {
+    modal({
+      titulo: c ? 'Editar cliente' : 'Novo cliente',
+      corpo: `<div class="campos"><label>Nome<input name="nome" maxlength="80" value="${esc(c ? c.nome : '')}" required></label>
+        <label>WhatsApp<input name="tel" type="tel" inputmode="tel" value="${esc(c ? U.fone(c.telefone) : '')}" placeholder="(00) 00000-0000" required></label>
+        <label class="full">E-mail <i>(é com ele que o cliente entra no site)</i><input name="email" type="email" maxlength="120" value="${esc(c ? c.email : '')}"></label>
+        <label class="full">Observação interna<input name="obs" maxlength="300" value="${esc(c ? c.obs || '' : '')}" placeholder="Ex.: prefere máquina 2 nas laterais"></label>
+        ${c ? `<label class="check full"><input type="checkbox" name="ativo"${c.ativo ? ' checked' : ''}> Ativo — pode entrar no site e agendar</label>` : ''}</div>`,
+      aoAbrir: f => f.tel.addEventListener('input', () => { f.tel.value = U.fone(f.tel.value); }),
+      async aoEnviar(f) {
+        const r = await Api.admin.salvarCliente({ id: c ? c.id : undefined, nome: f.nome.value, telefone: U.soDigitos(f.tel.value), email: f.email.value.trim(), obs: f.obs.value, ativo: f.ativo ? f.ativo.checked : true });
+        toast('Cliente salvo.'); depois(r);
+      },
+    });
+  }
+  async function modalCliente(id, depois) {
+    let D;
+    try { D = await Api.admin.cliente(id); } catch (e) { if (e.auth) return telaLogin(); return toast(e.message, 'erro'); }
+    const c = D.cliente, s = D.situacao, as = D.assinaturas.find(x => x.status === 'ativa');
+    const barra = k => { if (!s || !s.ok || s.limite[k] === 0) return ''; const lim = s.limite[k], u = s.usado[k] || 0; return `<div class="cred"><span>${k === 'cabelo' ? 'Cabelo' : 'Barba'}</span><b>${lim === null ? `${u} usado(s) · ilimitado` : `${Math.max(0, lim - u)} de ${lim} restantes`}</b>${lim === null ? '' : `<i><em style="width:${Math.max(0, 100 - u / lim * 100)}%"></em></i>`}</div>`; };
+    const proximos = D.agendamentos.filter(a => a.status === 'confirmado' && a.data >= U.hojeISO()).reverse();
+    const hist = D.agendamentos.filter(a => !proximos.includes(a)).slice(0, 12);
+    const md = modal({
+      titulo: 'Cliente', botao: '', fechar: 'Fechar', largo: true,
+      corpo: `<div class="det-topo"><div><h4>${esc(c.nome)}${c.ativo ? '' : ' <span class="chip st-cancelado">Inativo</span>'}</h4>
+          <a href="${esc(waLink(c.telefone, `Olá, ${c.nome.split(' ')[0]}! `))}" target="_blank" rel="noopener">${esc(U.fone(c.telefone))} · WhatsApp</a>${c.email ? ` · ${esc(c.email)}` : ''}
+          <p class="ajuda">Cliente desde ${c.criadoEm ? fmtCurta(c.criadoEm.slice(0, 10)) : '—'} · ${c.origem === 'site' ? 'cadastro pelo site' : 'cadastro no balcão'}${c.obs ? ' · ' + esc(c.obs) : ''}</p></div>
+          <div class="det-acoes"><button type="button" class="btn btn-sm" data-c="agendar">Agendar</button><button type="button" class="btn btn-sec btn-sm" data-c="editar">Editar</button></div></div>
+        <h4>Plano</h4>
+        ${as ? `<div class="plano-card"><div><b>${esc(as.planoNome)}</b> · ${U.dinheiro(as.valor)}/mês · ${COB[as.cobranca]}<br><small>desde ${fmtCurta(as.inicio)}${as.cobranca === 'mensal' ? ' · pago até ' + fmtCurta(as.pagoAte) : ''}</small></div>
+            ${s && s.ok ? `<p class="ajuda">Ciclo ${fmtCurta(s.ciclo.ini)} a ${fmtCurta(s.ciclo.fim)}</p>${barra('cabelo')}${barra('barba')}` : `<div class="plano-box off"><span>${esc(s ? s.motivo : '')}</span></div>`}
+            <div class="det-acoes">${as.cobranca === 'mensal' ? '<button type="button" class="btn btn-sm" data-c="renovar">Receber e renovar mês</button>' : ''}<button type="button" class="btn btn-sec btn-sm" data-c="trocar">Trocar plano</button><button type="button" class="btn btn-sec btn-sm perigo" data-c="cancelar">Cancelar plano</button></div></div>`
+          : `<p class="vazio">Sem plano. <button type="button" class="btn btn-sm" data-c="assinar">Colocar em um plano</button></p>`}
+        ${D.cobrancas.length ? `<h4>Mensalidades</h4><table class="tabela stack"><thead><tr><th>Vencimento</th><th>Plano</th><th class="num">Valor</th><th>Situação</th><th></th></tr></thead><tbody>
+          ${D.cobrancas.slice(0, 12).map(x => `<tr><td>${fmtCurta(x.vencimento)}</td><td>${esc(x.planoNome)}</td><td class="num">${U.dinheiro(x.valor)}</td><td>${chipCobranca(x)}</td><td class="acoes">${x.status === 'pendente' ? `<button type="button" class="btn btn-sm" data-receber="${esc(x.id)}">Receber</button>` : ''}</td></tr>`).join('')}</tbody></table>` : ''}
+        <h4>Próximos horários</h4>${proximos.length ? `<ul class="lista-ag">${proximos.map(a => `<li><div><b>${fmtCurta(a.data)} · ${U.toHora(a.inicio)}</b><span>${esc(a.servicosNome)} com ${esc(a.barbeiroNome)}${a.plano ? ' · plano' : ''}</span></div></li>`).join('')}</ul>` : '<p class="vazio">Nenhum.</p>'}
+        ${hist.length ? `<h4>Histórico</h4><ul class="lista-ag hist">${hist.map(a => `<li><div><b>${fmtCurta(a.data)} · ${U.toHora(a.inicio)}</b><span>${esc(a.servicosNome)} · ${esc(a.barbeiroNome)}</span></div>${chip(a)}</li>`).join('')}</ul>` : ''}
+        <p><button type="button" class="link perigo" data-c="excluir">Excluir cliente</button></p>`,
+    });
+    const reabrir = () => { md.fechar(); depois(); modalCliente(id, depois); };
+    md.el.addEventListener('click', e => {
+      const r = e.target.closest('[data-receber]');
+      if (r) return modalReceber(D.cobrancas.find(x => x.id === r.dataset.receber), reabrir);
+      const b = e.target.closest('[data-c]'); if (!b) return;
+      const ac = b.dataset.c;
+      if (ac === 'editar') return modalEditarCliente(c, reabrir);
+      if (ac === 'agendar') { md.fechar(); return novoAgAdmin({ cliente: { ...c, plano: as ? { planoNome: as.planoNome } : null } }); }
+      if (ac === 'assinar' || ac === 'trocar') return modalAssinar(c, as, reabrir);
+      if (ac === 'renovar') return modalRenovar(as, reabrir);
+      if (ac === 'cancelar') return confirmar(`Cancelar o plano ${as.planoNome} de ${c.nome}? Mensalidades em aberto também são canceladas. Horários já marcados continuam.`, 'Cancelar plano').then(ok => ok && seguro(async () => { await Api.admin.cancelarAssinatura(as.id); toast('Plano cancelado.'); reabrir(); }));
+      if (ac === 'excluir') return confirmar(`Excluir ${c.nome}? O plano é cancelado; o histórico de atendimentos continua no financeiro.`).then(ok => ok && seguro(async () => { await Api.admin.excluirCliente(c.id); toast('Cliente excluído.'); md.fechar(); depois(); }));
+    });
+  }
+  function descPlano(p) {
+    const cr = p.creditos;
+    return [cr.cabeloIlimitado ? 'cabelo ilimitado' : cr.cabelo ? cr.cabelo + ' corte(s)' : '', cr.barbaIlimitado ? 'barba ilimitada' : cr.barba ? cr.barba + ' barba(s)' : ''].filter(Boolean).join(' + ');
+  }
+  function modalAssinar(c, atual, depois) {
+    const pls = A.D.planos.filter(p => p.ativo);
+    if (!pls.length) return toast('Cadastre um plano na aba Planos primeiro.', 'erro');
+    modal({
+      titulo: atual ? 'Trocar plano' : 'Colocar no plano', botao: atual ? 'Trocar' : 'Assinar',
+      corpo: `<p class="mf-resumo"><b>${esc(c.nome)}</b>${atual ? `<br>Plano atual: ${esc(atual.planoNome)} (será cancelado)` : ''}</p>
+        <div class="campos"><label class="full">Plano<select name="plano">${pls.map(p => `<option value="${esc(p.id)}">${esc(p.nome)} · ${U.dinheiro(p.valor)}/mês</option>`).join('')}</select></label>
+        <label>Começa em<input type="date" name="inicio" value="${U.hojeISO()}"></label>
+        <label>1ª mensalidade<select name="pago"><option value="1">Já recebida</option><option value="">Em aberto</option></select></label>
+        <label class="so-pago">Forma<select name="forma">${Object.entries(U.FORMAS).map(([k, n]) => `<option value="${k}">${n}</option>`).join('')}</select></label></div>
+        <p class="ajuda" id="as-desc"></p>`,
+      aoAbrir(f) {
+        const d = () => { const p = pls.find(x => x.id === f.plano.value); $('#as-desc', f).textContent = `Inclui por mês: ${descPlano(p)}. ${p.cobranca === 'recorrente' ? 'Recorrente: a mensalidade é gerada todo mês no mesmo dia.' : 'Mensal: vale 1 mês; para continuar, use "Receber e renovar mês".'}`; $$('.so-pago', f).forEach(l => (l.hidden = !f.pago.value)); };
+        f.addEventListener('change', d); d();
+      },
+      async aoEnviar(f) { await Api.admin.assinar({ clienteId: c.id, planoId: f.plano.value, inicio: f.inicio.value, pago: !!f.pago.value, forma: f.forma.value }); toast('Plano ativado.'); depois(); },
+    });
+  }
+  function modalRenovar(as, depois) {
+    modal({
+      titulo: 'Receber e renovar', botao: 'Confirmar',
+      corpo: `<p class="mf-resumo"><b>${esc(as.clienteNome)}</b><br>${esc(as.planoNome)} · ${U.dinheiro(as.valor)}</p>
+        <div class="campos"><label>Forma<select name="forma">${Object.entries(U.FORMAS).map(([k, n]) => `<option value="${k}">${n}</option>`).join('')}</select></label></div>
+        <p class="ajuda">Se ainda está no prazo, o novo mês começa logo depois do atual (pago até ${fmtCurta(as.pagoAte)}). Se já venceu, começa hoje.</p>`,
+      async aoEnviar(f) { const r = await Api.admin.renovar(as.id, { forma: f.forma.value }); toast('Renovado até ' + fmtCurta(r.assinatura.pagoAte) + '.'); depois(); },
+    });
+  }
+
+  // ------------------------------------------------------------ planos
+  function abaPlanos() {
+    const m = $('#adm-main');
+    m.innerHTML = `<div class="barra"><h2>Planos de assinatura</h2><button class="btn" id="novo-pl" type="button">+ Novo plano</button></div>
+      <p class="ajuda"><b>Recorrente:</b> a mensalidade é gerada sozinha todo mês; se atrasar além da tolerância, o plano fica suspenso até receber. <b>Mensal:</b> vale um mês por vez — o cliente paga e você renova. Nos dois, o cliente sempre agenda e cada horário desconta os créditos (cortes e barbas). Para colocar alguém num plano, vá em Clientes → Abrir.</p>
+      <div id="pl-cont"><p class="carregando">Carregando…</p></div>`;
+    $('#novo-pl').onclick = () => modalPlano(null);
+    seguro(async () => {
+      const cls = await Api.admin.clientes();
+      const box = $('#pl-cont'); if (!box) return;
+      const n = id => cls.filter(c => c.plano && c.plano.planoId === id).length;
+      const pls = A.D.planos;
+      box.innerHTML = pls.length ? `<div class="planos-grade">${pls.map(p => { const cr = p.creditos; return `<article class="card plano${p.ativo ? '' : ' inativo'}">
+          <h3>${esc(p.nome)}</h3><p class="preco">${U.dinheiro(p.valor)}<small>/mês</small></p>
+          <ul><li>${cr.cabeloIlimitado ? 'Cabelo ilimitado' : cr.cabelo ? cr.cabelo + ' corte(s) de cabelo' : 'Sem cabelo'}</li><li>${cr.barbaIlimitado ? 'Barba ilimitada' : cr.barba ? cr.barba + ' barba(s)' : 'Sem barba'}</li><li>${COB[p.cobranca]}</li></ul>
+          ${p.descricao ? `<p class="ajuda">${esc(p.descricao)}</p>` : ''}
+          <p class="assin"><b>${n(p.id)}</b> assinante(s)${p.ativo ? '' : ' · desativado'}</p>
+          <div class="det-acoes"><button class="btn btn-sec btn-sm" data-ed="${esc(p.id)}" type="button">Editar</button><button class="btn btn-sec btn-sm perigo" data-ex="${esc(p.id)}" type="button">Excluir</button></div></article>`; }).join('')}</div>`
+        : '<p class="vazio">Nenhum plano ainda. Exemplos: "Plano Corte" — R$ 99/mês, 4 cortes; "Plano Completo" — R$ 179/mês, 4 cortes + 4 barbas.</p>';
+    });
+    m.onclick = e => {
+      const ed = e.target.closest('[data-ed]'), ex = e.target.closest('[data-ex]');
+      if (ed) modalPlano(A.D.planos.find(p => p.id === ed.dataset.ed));
+      if (ex) confirmar('Excluir este plano?').then(ok => ok && seguro(async () => { await Api.admin.excluirPlano(ex.dataset.ex); await recarregar(); toast('Plano excluído.'); abaPlanos(); }));
+    };
+  }
+  function modalPlano(p0) {
+    const p = p0 || { nome: '', descricao: '', valor: '', cobranca: 'recorrente', creditos: { cabelo: 4, barba: 0 }, ativo: true };
+    const cr = p.creditos;
+    modal({
+      titulo: p0 ? 'Editar plano' : 'Novo plano',
+      corpo: `<div class="campos"><label>Nome<input name="nome" maxlength="60" value="${esc(p.nome)}" required placeholder="Ex.: Plano Completo"></label>
+        <label>Valor mensal (R$)<input name="valor" type="number" min="1" step="0.01" inputmode="decimal" value="${p.valor}" required></label>
+        <label class="full">Cobrança<select name="cobranca"><option value="recorrente"${p.cobranca === 'recorrente' ? ' selected' : ''}>Recorrente — gera mensalidade todo mês</option><option value="mensal"${p.cobranca === 'mensal' ? ' selected' : ''}>Mensal — vale 1 mês, renova quando pagar</option></select></label>
+        <label>Cortes de cabelo por mês<input name="cabelo" type="number" min="0" max="99" value="${cr.cabelo || 0}"></label>
+        <label class="check"><input type="checkbox" name="cabeloIl"${cr.cabeloIlimitado ? ' checked' : ''}> Cabelo ilimitado</label>
+        <label>Barbas por mês<input name="barba" type="number" min="0" max="99" value="${cr.barba || 0}"></label>
+        <label class="check"><input type="checkbox" name="barbaIl"${cr.barbaIlimitado ? ' checked' : ''}> Barba ilimitada</label>
+        <label class="full">Descrição <i>(opcional)</i><input name="descricao" maxlength="200" value="${esc(p.descricao || '')}"></label>
+        <label class="check full"><input type="checkbox" name="ativo"${p.ativo ? ' checked' : ''}> Ativo — disponível para novos assinantes</label></div>
+        <p class="ajuda">"Corte + barba" gasta 1 de cada. Quais serviços contam como cabelo ou barba você define na aba Serviços. Mudar o plano vale para novos assinantes; quem já assina mantém as condições de quando entrou.</p>`,
+      async aoEnviar(f) {
+        await Api.admin.salvarPlano({ id: p0 ? p0.id : undefined, ordem: p0 ? p0.ordem : A.D.planos.length, nome: f.nome.value, valor: Number(f.valor.value), cobranca: f.cobranca.value, descricao: f.descricao.value, ativo: f.ativo.checked,
+          creditos: { cabelo: Number(f.cabelo.value) || 0, barba: Number(f.barba.value) || 0, cabeloIlimitado: f.cabeloIl.checked, barbaIlimitado: f.barbaIl.checked } });
+        await recarregar(); toast('Plano salvo.'); abaPlanos();
+      },
+    });
   }
 
   // ------------------------------------------------------------ rotas
@@ -1538,6 +1979,7 @@
     $$('.modal-fundo').forEach(m => m.remove()); document.body.classList.remove('sem-rolagem');
     window.scrollTo(0, 0);
     if (location.hash === '#admin') { trocarManifesto('admin'); abrirAdmin(); }
+    else if (location.hash === '#conta') { trocarManifesto('site'); abrirConta(); }
     else if (location.hash === '#barbeiro') { trocarManifesto('barbeiro'); abrirBarbeiro(); }
     else { trocarManifesto('site'); abrirSite(); }
   }

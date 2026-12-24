@@ -480,3 +480,45 @@ details.mais>summary::after{content:"▾";font-size:12px;margin-inline-start:2px
   .tabela .acoes{white-space:normal}
   .tabela .acoes .btn{margin:2px 0}
 }
+.faixa-alerta{background:#8c1d18;color:#fff;font-weight:600}.ts{margin-top:14px;min-height:65px}
+
+/* ---------- v6: WhatsApp, cliente, planos ---------- */
+.whats-flutuante{position:fixed;right:max(16px,env(safe-area-inset-right));bottom:max(16px,env(safe-area-inset-bottom));z-index:40;display:flex;align-items:center;gap:8px;height:56px;padding:0 20px 0 16px;border-radius:999px;background:#1f9e55;color:#fff;font-weight:700;text-decoration:none;box-shadow:0 8px 24px rgb(0 0 0 / .25)}
+.whats-flutuante svg{width:28px;height:28px}
+.whats-flutuante:hover{filter:brightness(1.08)}
+@media (max-width:560px){.whats-flutuante{width:56px;padding:0;justify-content:center}.whats-flutuante span{display:none}}
+.btn-whats{background:#1f9e55;color:#fff}
+.login-cli{display:grid;gap:10px}
+.linha-in{display:flex;flex-wrap:wrap;gap:10px;align-items:end}
+.linha-in .grow{flex:1 1 240px}
+.codigo-in{letter-spacing:.4em;font-size:22px;font-weight:700;text-align:center;max-width:240px}
+.aviso-demo{margin:0;padding:10px 14px;border-radius:10px;background:light-dark(#fff1c7,#3b3214);color:light-dark(#7a5a00,#f3cf63);font-size:14px}
+.quem{margin:0 0 12px}
+.plano-box{display:grid;gap:4px;margin:0 0 14px;padding:12px 16px;border-radius:12px;border:1px solid color-mix(in srgb,var(--ok) 40%,transparent);background:color-mix(in srgb,var(--ok) 10%,var(--card))}
+.plano-box.off{border-color:light-dark(#e2c46b,#6b5a1f);background:light-dark(#fff8e1,#2a2412)}
+.plano-box .creditos{font-size:14px;color:var(--sub)}
+.chip.plano{background:color-mix(in srgb,var(--ok) 16%,transparent);color:var(--ok)}
+.conta{display:grid;gap:18px;padding-block:24px 96px;max-width:760px}
+.conta .card h2{margin-bottom:10px}
+.card-topo{display:flex;justify-content:space-between;align-items:center;gap:12px}
+.cred{display:grid;grid-template-columns:1fr auto;gap:4px 12px;margin:10px 0}
+.cred i{grid-column:1/-1;height:8px;border-radius:99px;background:var(--linha);overflow:hidden}
+.cred em{display:block;height:100%;background:var(--ok);border-radius:99px}
+.lista-ag{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+.lista-ag li{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;padding:12px 14px;border:1px solid var(--linha);border-radius:12px}
+.lista-ag li>div{display:grid}
+.lista-ag li span{color:var(--sub);font-size:14px}
+.lista-ag.hist li{padding:8px 14px}
+.seg-tipo{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px}
+.seg-tipo .pill>span{min-height:44px;padding:6px 18px}
+.rapidos{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.rapidos span{color:var(--sub);font-size:14px}
+.rapidos .sel{border-color:var(--acc);color:var(--acc)}
+.planos-grade{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:16px}
+.card.plano h3{font-size:22px}
+.card.plano .preco{font:600 30px/1.2 var(--tit);margin:8px 0}
+.card.plano .preco small{font-size:15px;color:var(--sub)}
+.card.plano ul{margin:0 0 10px;padding-left:18px}
+.card.plano.inativo{opacity:.6}
+.plano-card{padding:14px 16px;border:1px solid var(--linha);border-radius:12px}
+.filtros input[type=search]{flex:1 1 240px;min-height:44px}
