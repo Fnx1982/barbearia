@@ -9,19 +9,17 @@
   const transporte = CFG.TRANSPORTE || ((url, init) => fetch(url, init));
 
   // ---- qual barbearia? endereço /nome-da-barbearia (ou ?b=nome na prévia) ----
-  const RESERVADOS = ['dono', 'entrar'];
+  const RESERVADOS = ['entrar'];
   const seg = CFG.DEMO ? '' : (location.pathname.split('/').filter(Boolean)[0] || '').toLowerCase();
   const qB = (new URLSearchParams(location.search).get('b') || '').toLowerCase();
-  const ehDono = seg === 'dono' || location.hash === '#dono';
-  let LOJA = /^[a-z0-9-]{3,40}$/.test(qB) ? qB : (/^[a-z0-9-]{3,40}$/.test(seg) && !RESERVADOS.includes(seg) ? seg : (CFG.DEMO && !ehDono ? (CFG.LOJA_PADRAO || 'demo') : ''));
-  if (CFG.DEMO && !qB && ehDono) LOJA = '';
+  const LOJA = /^[a-z0-9-]{3,40}$/.test(qB) ? qB : (/^[a-z0-9-]{3,40}$/.test(seg) && !RESERVADOS.includes(seg) ? seg : (CFG.DEMO ? (CFG.LOJA_PADRAO || 'demo') : ''));
   try { if (LOJA) localStorage.setItem('barb_ultima_loja', LOJA); } catch (e) { /* sem storage */ }
 
   // ===== REGRAS COMPARTILHADAS — idênticas no site (api.js) e no Worker =====
 const FORMAS = { pix: 'Pix', dinheiro: 'Dinheiro', debito: 'Cartão de débito', credito: 'Cartão de crédito', outro: 'Outro' };
 const CATEGORIAS_DESPESA = ['Aluguel', 'Energia', 'Água', 'Internet e telefone', 'Produtos e estoque', 'Manutenção', 'Limpeza', 'Marketing', 'Impostos e taxas', 'Taxas de cartão', 'Salários e pró-labore', 'Equipamentos', 'Outros'];
 const CATEGORIAS_PRODUTO = { bebida: 'Bebida', produto: 'Produto de venda', insumo: 'Insumo (uso interno)', outro: 'Outro' };
-// módulos que o dono libera ou bloqueia por barbearia (agenda, serviços, barbeiros e site são sempre liberados)
+// módulos liberados conforme o pacote de cada barbearia (agenda, serviços, barbeiros e site são sempre liberados)
 const MODULOS = { barbeiro: 'Área do barbeiro', clientes: 'Clientes (cadastro e histórico)', planos: 'Planos e mensalidades', estoque: 'Estoque e comanda', financeiro: 'Financeiro, comissões e relatórios', despesas: 'Despesas' };
 const PACOTES = {
   basico: { nome: 'Básico', modulos: ['clientes'] },
@@ -311,7 +309,7 @@ function montarMensagem(cfg, a, dataLonga) {
 
   // ------------------------------------------------------- sessões
   // cada barbearia guarda os próprios logins (um login de uma não serve na outra)
-  const chaveSess = p => p === 'dono' ? 'barb_sess_dono' : `barb_sess_${p}:${LOJA}`;
+  const chaveSess = p => `barb_sess_${p}:${LOJA}`;
   const memSess = {};
   function lerSess(p) { const k = chaveSess(p); try { const s = sessionStorage.getItem(k) || localStorage.getItem(k); if (s) return JSON.parse(s); } catch (e) { /* sem storage */ } return memSess[k] || null; }
   function gravarSess(p, v, lembrar) {
@@ -326,7 +324,7 @@ function montarMensagem(cfg, a, dataLonga) {
   async function req(metodo, caminho, corpo, papel, extra = {}) {
     if (!API) throw new Error('Site sem servidor configurado: preencha API_URL no config.js.');
     const h = {};
-    if (LOJA && papel !== 'dono') h['X-Barbearia'] = LOJA;
+    if (LOJA) h['X-Barbearia'] = LOJA;
     if (papel) { const s = lerSess(papel); h.Authorization = 'Bearer ' + (s ? s.token : ''); }
     let body;
     if (extra.arquivo) { body = extra.arquivo; h['Content-Type'] = extra.arquivo.type || 'application/octet-stream'; h['X-Nome-Arquivo'] = encodeURIComponent(extra.arquivo.name || 'arquivo'); }
@@ -350,19 +348,8 @@ function montarMensagem(cfg, a, dataLonga) {
   window.Api = {
     demo: !!CFG.DEMO,
     loja: LOJA,
-    get ehDono() { return seg === 'dono' || location.hash === '#dono'; },
     linkLoja: (slug, hash = '') => CFG.DEMO ? location.pathname + '?b=' + encodeURIComponent(slug) + hash : location.origin + '/' + slug + hash,
     ultimaLoja() { try { return localStorage.getItem('barb_ultima_loja') || ''; } catch (e) { return ''; } },
-    dono: {
-      async login(senha) { const r = await req('POST', '/api/dono/login', { senha }); gravarSess('dono', { token: r.token }, false); return r; },
-      sessao: () => lerSess('dono'),
-      sair: () => gravarSess('dono', null),
-      lojas: () => req('GET', '/api/dono/lojas', null, 'dono'),
-      salvar: l => req('POST', '/api/dono/lojas', l, 'dono'),
-      acesso: (id, d) => req('POST', `/api/dono/lojas/${encodeURIComponent(id)}/acesso`, d, 'dono'),
-      suporte: id => req('GET', `/api/dono/lojas/${encodeURIComponent(id)}/suporte`, null, 'dono'),
-      registrar: (id, d) => req('POST', `/api/dono/lojas/${encodeURIComponent(id)}/suporte`, d, 'dono'),
-    },
     publico: () => req('GET', '/api/publico'),
     ocupados: data => req('GET', '/api/ocupados?data=' + encodeURIComponent(data)),
     agendar: d => req('POST', '/api/agendamentos', d, lerSess('cli') ? 'cli' : null),
