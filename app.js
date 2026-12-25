@@ -1,5 +1,5 @@
 // =====================================================================
-//  app.js — site do cliente, área do barbeiro (#barbeiro) e painel (#admin)   versão 7
+//  app.js — site do cliente, área do barbeiro (#barbeiro) e painel (#admin)   versão 9
 // =====================================================================
 {
   'use strict';
@@ -182,6 +182,8 @@
     }
     aplicarMarca(PUB.config, false);
     R.cache = {}; R.feito = null;
+    const pre = new URLSearchParams(location.search).get('p');
+    if (pre && PUB.barbeiros.some(b => b.id === pre)) R.barb = pre;
     app.innerHTML = htmlSite();
     renderReserva();
     app.addEventListener('click', cliqueSite);
@@ -404,6 +406,44 @@
     });
   }
 
+  // arquivo de agenda (.ics) com alarme 2 h e 1 dia antes — funciona no iPhone, Android e computador
+  function icsLocal(a, c) {
+    const d = a.data.replace(/-/g, ''), h = m => U.toHora(m).replace(':', '') + '00';
+    const e = t => String(t || '').replace(/[\\;,]/g, m => '\\' + m).replace(/\n/g, '\\n');
+    const tz = c.fuso || 'America/Sao_Paulo';
+    return ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Barbearia//Agendamento//PT', 'BEGIN:VEVENT', `UID:${a.id}@barbearia`,
+      `DTSTART;TZID=${tz}:${d}T${h(a.inicio)}`, `DTEND;TZID=${tz}:${d}T${h(a.fim)}`, `SUMMARY:${e(a.servicosNome + ' — ' + c.nome)}`, `DESCRIPTION:${e('Profissional: ' + a.barbeiroNome)}`,
+      ...(c.endereco ? [`LOCATION:${e(c.endereco)}`] : []),
+      'BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:Horário na barbearia', 'TRIGGER:-PT2H', 'END:VALARM',
+      'BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:Horário na barbearia amanhã', 'TRIGGER:-P1D', 'END:VALARM', 'END:VEVENT', 'END:VCALENDAR'].join('\r\n');
+  }
+  // ---- compartilhar o link da barbearia (admin e barbeiros) ----
+  function modalLink({ nome, barbeiro }) {
+    const link = Api.linkLoja(Api.loja), meu = barbeiro ? Api.linkLoja(Api.loja) + (Api.demo ? '&' : '?') + 'p=' + encodeURIComponent(barbeiro.id) : '';
+    const texto = l => `Agende seu horário na ${nome} pelo link: ${l}`;
+    const bloco = (titulo, l, ajuda) => `<div class="link-box"><b>${titulo}</b><div class="link-linha"><input readonly value="${esc(l)}" aria-label="${esc(titulo)}"><button type="button" class="btn btn-sm" data-copiar="${esc(l)}">Copiar</button></div>
+        <div class="link-acoes"><a class="btn btn-whats btn-sm" href="${esc('https://wa.me/?text=' + encodeURIComponent(texto(l)))}" target="_blank" rel="noopener">Enviar no WhatsApp</a>${navigator.share ? `<button type="button" class="btn btn-sec btn-sm" data-share="${esc(l)}">Compartilhar…</button>` : ''}<button type="button" class="btn btn-sec btn-sm" data-qr="${esc(l)}">QR code</button></div>
+        ${ajuda ? `<p class="ajuda">${ajuda}</p>` : ''}<div class="qr-box"></div></div>`;
+    const md = modal({
+      titulo: 'Link para os clientes', botao: '', fechar: 'Fechar',
+      corpo: (barbeiro ? bloco('Seu link', meu, 'Abre a agenda já com você selecionado. Coloque na bio do Instagram e no status do WhatsApp.') : '')
+        + bloco(barbeiro ? 'Link da barbearia' : 'Link do site', link, barbeiro ? '' : 'Coloque na bio do Instagram, no Google Meu Negócio e mande para os clientes. O QR code pode ser impresso no balcão e no espelho.')
+        + (!barbeiro && A.D ? `<details class="links-barb"><summary>Link de cada barbeiro</summary>${A.D.barbeiros.filter(b => b.ativo).map(b => { const l = link + (Api.demo ? '&' : '?') + 'p=' + encodeURIComponent(b.id); return `<div class="link-linha"><span>${esc(b.nome)}</span><button type="button" class="btn btn-sec btn-sm" data-copiar="${esc(l)}">Copiar</button><a class="btn btn-sec btn-sm" href="${esc('https://wa.me/?text=' + encodeURIComponent(texto(l)))}" target="_blank" rel="noopener">WhatsApp</a></div>`; }).join('')}</details>` : ''),
+    });
+    md.el.addEventListener('click', async e => {
+      const cp = e.target.closest('[data-copiar]'), sh = e.target.closest('[data-share]'), qr = e.target.closest('[data-qr]');
+      if (cp) { try { await navigator.clipboard.writeText(cp.dataset.copiar); toast('Link copiado.'); } catch (er) { const i = cp.parentNode.querySelector('input'); if (i) { i.select(); toast('Selecionado: copie com Ctrl+C.'); } else toast(cp.dataset.copiar); } }
+      if (sh) { try { await navigator.share({ title: nome, text: texto(sh.dataset.share).replace(sh.dataset.share, '').trim(), url: sh.dataset.share }); } catch (er) { /* cancelou */ } }
+      if (qr) {
+        const box = qr.closest('.link-box').querySelector('.qr-box');
+        if (box.innerHTML) { box.innerHTML = ''; return; }
+        if (!window.qrcode) return toast('QR code indisponível.', 'erro');
+        const q = qrcode(0, 'M'); q.addData(qr.dataset.qr); q.make();
+        const url = q.createDataURL(10, 4);
+        box.innerHTML = `<div class="qr">${q.createSvgTag({ cellSize: 6, margin: 3, scalable: true, alt: 'QR code do link' })}</div><a class="btn btn-sec btn-sm" href="${url}" download="qrcode-${esc(Api.loja)}.gif">Baixar imagem do QR code</a>`;
+      }
+    });
+  }
   function htmlSucesso() {
     const a = R.feito, c = PUB.config;
     const d = a.data.replace(/-/g, ''), i = U.toHora(a.inicio).replace(':', ''), f = U.toHora(a.fim).replace(':', '');
@@ -413,6 +453,14 @@
       + '&details=' + encodeURIComponent('Profissional: ' + a.barbeiroNome)
       + (c.endereco ? '&location=' + encodeURIComponent(c.endereco) : '');
     const msg = `Olá! Acabei de agendar pelo site:\n${a.servicosNome}\n${fmtDataLonga(a.data)} às ${U.toHora(a.inicio)}\nCom: ${a.barbeiroNome}\nNome: ${a.clienteNome}`;
+    // mensagem para o próprio cliente (fica salva no WhatsApp dele)
+    const mapa = mapaDe(c);
+    const paraMim = `✅ Horário marcado — ${c.nome}\n📅 ${fmtDataLonga(a.data)} às ${U.toHora(a.inicio)}\n✂️ ${a.servicosNome} com ${a.barbeiroNome}` + (c.endereco ? `\n📍 ${c.endereco}` : '') + (mapa ? `\n${mapa}` : '') + `\nCancelar ou ver meus horários: ${Api.linkLoja(Api.loja, '#conta')}`;
+    const ics = 'data:text/calendar;charset=utf-8,' + encodeURIComponent(icsLocal(a, c));
+    const cs = Api.sessao('cli'), H = Number(c.lembreteHoras) || 0;
+    const aviso = PUB.emailAtivo && cs && cs.email
+      ? `Enviamos a confirmação para <b>${esc(cs.email)}</b>${H ? ` e você recebe um lembrete por e-mail ${H === 24 ? '1 dia' : H + (H === 1 ? ' hora' : ' horas')} antes` : ''}.`
+      : 'Guarde o horário no seu WhatsApp ou na agenda do celular.';
     return `<div class="card reserva sucesso">
       <div class="ok-selo" aria-hidden="true">✓</div>
       <h2>Horário confirmado</h2>
@@ -423,11 +471,12 @@
         <dt>Valor</dt><dd>${a.plano ? (a.total ? U.dinheiro(a.total) + ' <small>(o resto pelo plano ' + esc(a.plano.planoNome) + ')</small>' : 'Coberto pelo plano <small>(' + esc(a.plano.planoNome) + ')</small>') : U.dinheiro(a.total) + ' <small>(pago na barbearia)</small>'}</dd>
         ${c.endereco ? `<dt>Local</dt><dd>${esc(c.endereco)}${mapaDe(c) ? ` · <a href="${esc(mapaDe(c))}" target="_blank" rel="noopener">abrir no mapa</a>` : ''}</dd>` : ''}
       </dl>
+      <p class="ok-aviso">${aviso}</p>
       <div class="ok-acoes">
-        <a class="btn btn-sec" href="${esc(gcal)}" target="_blank" rel="noopener">Salvar na agenda do celular</a>
-        ${c.whatsapp ? `<a class="btn btn-sec" href="${esc(waLink(c.whatsapp, msg))}" target="_blank" rel="noopener">Falar com a barbearia</a>` : ''}
+        <a class="btn btn-whats" href="${esc(waLink(a.clienteTelefone, paraMim))}" target="_blank" rel="noopener">Mandar para o meu WhatsApp</a>
+        <a class="btn btn-sec" href="${esc(ics)}" download="agendamento.ics">Adicionar à agenda (com alarme)</a>
       </div>
-      <p class="ajuda">Você recebe a confirmação no WhatsApp. Para cancelar, use <a href="#conta">Minha conta</a>${c.whatsapp ? ' ou fale com a barbearia' : ''}.</p>
+      <p class="ajuda">Usa Google Agenda? <a href="${esc(gcal)}" target="_blank" rel="noopener">Adicionar pelo Google</a>. Para cancelar, use <a href="#conta">Minha conta</a>${c.whatsapp ? ` ou <a href="${esc(waLink(c.whatsapp, msg))}" target="_blank" rel="noopener">fale com a barbearia</a>` : ''}.</p>
       <button type="button" class="link" data-novo>Fazer outro agendamento</button>
     </div>`;
   }
@@ -891,11 +940,12 @@
     aplicarMarca(BB.cfg, true); document.title = BB.me.nome + ' · Agenda';
     app.innerHTML = `<div class="adm"><header class="adm-topo"><div class="wrap topo-in">
         <span class="marca">${avatar(BB.me)}<span>${esc(BB.me.nome)}</span></span>
-        <div class="adm-acoes">${btnInstalar()}<button class="btn btn-sec btn-sm" id="sair" type="button">Sair</button></div></div>
+        <div class="adm-acoes">${btnInstalar()}<button class="btn btn-sec btn-sm" id="meu-link" type="button">Meu link</button><button class="btn btn-sec btn-sm" id="sair" type="button">Sair</button></div></div>
         <nav class="wrap abas scroll" id="abas" aria-label="Seções">${ABAS_B.filter(([k]) => k !== 'ganhos' || modOk('financeiro')).map(([k, n]) => `<button type="button" data-aba="${k}">${n}</button>`).join('')}</nav></header>
       ${Api.demo ? '<p class="faixa-demo">Modo demonstração — os dados ficam só neste navegador.</p>' : ''}
       <main class="wrap adm-main" id="adm-main"></main></div>`;
     $('#sair').onclick = () => { Api.sair('barb'); loginBarbeiro(); };
+    $('#meu-link').onclick = () => modalLink({ nome: BB.cfg.nome, barbeiro: BB.me });
     $('#abas').onclick = e => { const b = e.target.closest('[data-aba]'); if (b) { BB.aba = b.dataset.aba; abaBarb(); window.scrollTo(0, 0); } };
     abaBarb();
   }
@@ -1096,12 +1146,13 @@
     if (!Api.sessao('adm')) return telaLogin();
     app.innerHTML = `<div class="adm"><header class="adm-topo"><div class="wrap topo-in">
         <span class="marca" id="adm-marca"></span>
-        <div class="adm-acoes">${btnInstalar()}<a class="btn btn-sec btn-sm" href="#inicio">Ver site</a><button class="btn btn-sec btn-sm" id="sair" type="button">Sair</button></div></div>
+        <div class="adm-acoes">${btnInstalar()}<button class="btn btn-sec btn-sm" id="link-site" type="button">Link do site</button><a class="btn btn-sec btn-sm" href="#inicio">Ver site</a><button class="btn btn-sec btn-sm" id="sair" type="button">Sair</button></div></div>
         <nav class="wrap abas scroll" id="abas" aria-label="Seções do painel"></nav></header>
       ${Api.demo ? '<p class="faixa-demo">Modo demonstração — os dados ficam só neste navegador.</p>' : ''}
       <p class="faixa-demo faixa-alerta" id="aviso-seg" hidden></p>
       <main class="wrap adm-main" id="adm-main"><p class="carregando">Carregando…</p></main></div>`;
     $('#sair').onclick = () => { Api.sair('adm'); telaLogin(); };
+    $('#link-site').onclick = () => A.D && modalLink({ nome: A.D.config.nome });
     $('#abas').onclick = e => { const b = e.target.closest('[data-aba]'); if (b) { A.tab = b.dataset.aba; renderAba(); window.scrollTo(0, 0); } };
     try { A.D = await Api.admin.dados(); }
     catch (e) { if (e.auth) return telaLogin(); $('#adm-main').innerHTML = `<p class="vazio">${esc(e.message)}</p>`; return; }
@@ -1131,15 +1182,36 @@
         <input type="date" id="ag-data" value="${A.data}" aria-label="Data">
         <button class="btn btn-sec btn-ic" data-d="1" type="button" aria-label="Próximo dia">›</button>
         <button class="btn btn-sec btn-sm" data-d="0" type="button">Hoje</button></div>
-        <div class="barra-acoes"><button class="btn btn-sec" id="fechar-dia" type="button">Fechar agenda</button><button class="btn" id="novo-ag" type="button">+ Agendamento</button></div>
+        <div class="barra-acoes"><button class="btn btn-sec" id="lembretes" type="button">Lembretes</button><button class="btn btn-sec" id="fechar-dia" type="button">Fechar agenda</button><button class="btn" id="novo-ag" type="button">+ Agendamento</button></div>
       </div>
       <h2 class="titulo-data">${fmtDataLonga(A.data)}${ehHoje(A.data) ? ' <small>hoje</small>' : ''}</h2>
       <div id="ag-conteudo"><p class="carregando">Carregando…</p></div>`;
     m.querySelectorAll('[data-d]').forEach(b => b.onclick = () => { const n = Number(b.dataset.d); A.data = n ? U.addDias(A.data, n) : U.hojeISO(); abaAgenda(); });
     $('#ag-data').onchange = e => { if (e.target.value) { A.data = e.target.value; abaAgenda(); } };
     $('#novo-ag').onclick = () => novoAgAdmin({ dataInicial: A.data });
+    $('#lembretes').onclick = () => modalLembretes(U.addDias(U.hojeISO(), 1));
     $('#fechar-dia').onclick = () => modalFechar({ b: { data: A.data, dataFim: A.data, diaInteiro: true, barbeiroId: '' }, barbeiros: A.D.barbeiros, salvar: d => Api.admin.salvarBloqueio(d), depois: async () => { await recarregar(); renderAba(); } });
     seguro(atualizarAgenda);
+  }
+  // lembretes: um toque por cliente, pelo WhatsApp da barbearia (os automáticos por e-mail aparecem marcados)
+  async function modalLembretes(data) {
+    let ags;
+    try { ags = (await Api.admin.agendamentos(data, data)).filter(a => a.status === 'confirmado').sort((x, y) => x.inicio - y.inicio); }
+    catch (e) { if (e.auth) return telaLogin(); return toast(e.message, 'erro'); }
+    const cfg = A.D.config, msgDe = a => U.montarMensagem({ ...cfg, msgConfirmacao: cfg.msgLembrete || U.MSG_LEMBRETE }, a, fmtDataLonga(a.data));
+    const quem = a => a.lembretePor === 'dispensado' ? 'agendou em cima da hora' : String(a.lembretePor || '').startsWith('automatico') ? 'enviado automático' + (a.lembretePor.includes('email') ? ' (e-mail)' : '') : 'enviado';
+    const md = modal({
+      titulo: 'Lembretes', botao: '', fechar: 'Fechar', largo: true,
+      corpo: `<div class="seg-tipo"><label class="pill"><input type="radio" name="dia" value="${U.hojeISO()}"${data === U.hojeISO() ? ' checked' : ''}><span>Hoje</span></label><label class="pill"><input type="radio" name="dia" value="${U.addDias(U.hojeISO(), 1)}"${data !== U.hojeISO() ? ' checked' : ''}><span>Amanhã</span></label></div>
+        <p class="ajuda">${fmtDataLonga(data)} · ${ags.length} horário(s). Toque em "Lembrar" para abrir o WhatsApp com a mensagem pronta.${cfg.lembreteHoras && A.D.emailConfigurado ? ` Quem tem e-mail recebe também um lembrete automático ${cfg.lembreteHoras} h antes.` : ''}</p>
+        ${ags.length ? `<ul class="lista-ag">${ags.map(a => `<li><div><b>${U.toHora(a.inicio)} · ${esc(a.clienteNome)}</b><span>${esc(a.servicosNome)} com ${esc(a.barbeiroNome)}${a.lembreteEm ? ` · <span class="chip ok">Lembrete ${quem(a)}</span>` : ''}</span></div>
+          <a class="btn ${a.lembreteEm ? 'btn-sec' : 'btn-whats'} btn-sm" data-lembrar="${esc(a.id)}" href="${esc(waLink(a.clienteTelefone, msgDe(a)))}" target="_blank" rel="noopener">${a.lembreteEm ? 'Lembrar de novo' : 'Lembrar'}</a></li>`).join('')}</ul>` : '<p class="vazio">Nenhum horário confirmado neste dia.</p>'}`,
+    });
+    md.el.addEventListener('change', e => { if (e.target.name === 'dia') { md.fechar(); modalLembretes(e.target.value); } });
+    md.el.addEventListener('click', e => {
+      const l = e.target.closest('[data-lembrar]'); if (!l) return;
+      Api.admin.atualizar(l.dataset.lembrar, { lembrado: true }).then(() => { l.textContent = 'Lembrar de novo'; l.classList.replace('btn-whats', 'btn-sec'); }).catch(() => {});
+    });
   }
   async function novoAgAdmin({ dataInicial, cliente } = {}) {
     let cls = [];
@@ -1824,7 +1896,9 @@
       <p class="ajuda">Código de acesso por e-mail: <b>${A.D.emailConfigurado ? 'configurado' : 'não configurado'}</b>${A.D.emailConfigurado ? '' : ' — sem ele, clientes não conseguem entrar no site para agendar (veja o passo a passo do Resend)'}.</p></section>
       <section class="card"><h3>Mensagem de confirmação no WhatsApp</h3>
         <p class="ajuda">WhatsApp automático: <b>${A.D.whatsAutomatico ? 'ligado (API oficial da Meta)' : 'desligado'}</b>. ${A.D.whatsAutomatico ? 'A mensagem automática usa o modelo aprovado na Meta; este texto vale para o botão manual.' : 'Na agenda, o botão "Confirmar no WhatsApp" abre a conversa com esta mensagem pronta — é só tocar em enviar.'}</p>
-        <label>Texto<textarea name="msgConfirmacao" rows="7" maxlength="1000" placeholder="${esc(U.MSG_PADRAO)}">${esc(c.msgConfirmacao || '')}</textarea></label>
+        <label>Texto da confirmação<textarea name="msgConfirmacao" rows="7" maxlength="1000" placeholder="${esc(U.MSG_PADRAO)}">${esc(c.msgConfirmacao || '')}</textarea></label>
+        <label>Texto do lembrete <i>(botão "Lembretes" na agenda)</i><textarea name="msgLembrete" rows="6" maxlength="1000" placeholder="${esc(U.MSG_LEMBRETE)}">${esc(c.msgLembrete || '')}</textarea></label>
+        <label>Lembrete automático por e-mail<select name="lembreteHoras">${[[0, 'Desligado'], [1, '1 hora antes'], [2, '2 horas antes'], [3, '3 horas antes'], [6, '6 horas antes'], [12, '12 horas antes'], [24, '1 dia antes']].map(([v, n]) => `<option value="${v}"${Number(c.lembreteHoras ?? 24) === v ? ' selected' : ''}>${n}</option>`).join('')}</select></label>
         <p class="ajuda">Em branco = texto padrão. Use: {nome} {barbearia} {data} {hora} {servico} {barbeiro} {endereco} {mapa}</p></section>
       <div class="salvar"><button class="btn btn-g" type="submit">Salvar configurações</button>
       ${Api.demo ? '<button class="btn btn-sec" type="button" id="reset">Restaurar dados de exemplo</button>' : ''}</div></form>`;
@@ -1839,7 +1913,7 @@
       if (!f.nome.value.trim()) return toast('Informe o nome da barbearia.', 'erro');
       const w = U.soDigitos(f.whatsapp.value);
       seguro(async () => {
-        await Api.admin.salvarConfig({ ...c, nome: f.nome.value.trim(), cor: f.cor.value, slogan: f.slogan.value.trim(), whatsapp: w ? (w.length <= 11 ? '55' + w : w) : '', telefone: f.telefone.value.trim(), endereco: f.endereco.value.trim(), mapa: f.mapa.value.trim(), instagram: f.instagram.value.trim().replace(/^@/, ''), sobre: f.sobre.value.trim(), grade: Number(f.grade.value), antecedencia: Number(f.antecedencia.value), diasAFrente: Number(f.diasAFrente.value), fuso: f.fuso.value, cancelarAte: Number(f.cancelarAte.value), toleranciaDias: Number(f.toleranciaDias.value), faltaConsome: f.faltaConsome.checked, mostrarPlanos: f.mostrarPlanos.checked, msgConfirmacao: f.msgConfirmacao.value.trim() });
+        await Api.admin.salvarConfig({ ...c, nome: f.nome.value.trim(), cor: f.cor.value, slogan: f.slogan.value.trim(), whatsapp: w ? (w.length <= 11 ? '55' + w : w) : '', telefone: f.telefone.value.trim(), endereco: f.endereco.value.trim(), mapa: f.mapa.value.trim(), instagram: f.instagram.value.trim().replace(/^@/, ''), sobre: f.sobre.value.trim(), grade: Number(f.grade.value), antecedencia: Number(f.antecedencia.value), diasAFrente: Number(f.diasAFrente.value), fuso: f.fuso.value, cancelarAte: Number(f.cancelarAte.value), toleranciaDias: Number(f.toleranciaDias.value), faltaConsome: f.faltaConsome.checked, mostrarPlanos: f.mostrarPlanos.checked, msgConfirmacao: f.msgConfirmacao.value.trim(), msgLembrete: f.msgLembrete.value.trim(), lembreteHoras: Number(f.lembreteHoras.value) });
         await recarregar(); toast('Configurações salvas.');
       });
     };

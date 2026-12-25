@@ -548,3 +548,30 @@ details.mais>summary::after{content:"▾";font-size:12px;margin-inline-start:2px
 .termos ul{margin:0;padding-left:18px;display:grid;gap:6px}
 .login-card .seg-tipo{margin:4px 0 0}
 .login-card .seg-tipo .pill>span{min-height:40px;padding:6px 12px;font-size:14px}
+
+/* ---------- v9: lembretes e link para clientes ---------- */
+.ok-aviso{margin:4px 0 14px;color:var(--sub)}
+.ok-acoes .btn-whats{order:-1}
+.link-box{display:grid;gap:8px;padding:14px 0;border-bottom:1px solid var(--linha)}
+.link-box:last-of-type{border-bottom:0}
+.link-linha{display:flex;gap:8px;align-items:center}
+.link-linha input{flex:1;min-width:0;min-height:40px}
+.link-linha span{flex:1;min-width:0}
+.link-acoes{display:flex;flex-wrap:wrap;gap:8px}
+.qr-box{display:grid;justify-items:center;gap:8px}
+.qr-box:empty{display:none}
+.qr{background:#fff;padding:10px;border-radius:12px;width:min(240px,100%)}
+.qr svg{width:100%;height:auto;display:block}
+.links-barb{margin-top:10px}
+.links-barb summary{cursor:pointer;font-weight:600;padding:6px 0}
+.links-barb .link-linha{padding:6px 0;border-top:1px solid var(--linha)}
+@media (max-width:520px){
+  .adm-topo .topo-in{gap:8px}
+  .adm-topo .marca{min-width:0;flex:1}
+  .adm-topo .marca>span:last-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+  .adm-acoes{flex:none;gap:6px}
+  .adm-acoes a[href="#inicio"]{display:none}
+  .barra-acoes{display:grid;grid-template-columns:1fr 1fr;width:100%;gap:8px}
+  .barra-acoes .btn{width:100%;padding-inline:8px}
+  .barra-acoes #novo-ag{grid-column:1/-1}
+}

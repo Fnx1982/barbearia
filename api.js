@@ -1,5 +1,5 @@
 // =====================================================================
-//  api.js — conversa com o Worker (backend).   versão 7
+//  api.js — conversa com o Worker (backend).   versão 9
 //  O endereço do Worker fica no config.js (API_URL).
 // =====================================================================
 (function () {
@@ -273,6 +273,7 @@ function situacaoAssinatura(as, data, hoje, cobrancas, tolerancia) {
   return { ok: true, ciclo: c };
 }
 const MSG_PADRAO = 'Olá, {nome}! Seu horário na {barbearia} está confirmado.\n\n📅 {data} às {hora}\n✂️ {servico} com {barbeiro}\n📍 {endereco}\n{mapa}\n\nSe precisar remarcar, é só responder esta mensagem.';
+const MSG_LEMBRETE = 'Olá, {nome}! Passando para lembrar do seu horário na {barbearia}.\n\n📅 {data} às {hora}\n✂️ {servico} com {barbeiro}\n📍 {endereco}\n{mapa}\n\nSe não puder vir, avise por aqui para liberarmos o horário. Até lá!';
 function montarMensagem(cfg, a, dataLonga) {
   const mapa = cfg.mapa || (cfg.endereco ? 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(cfg.endereco) : '');
   const hh = m => String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0');
@@ -286,7 +287,7 @@ function montarMensagem(cfg, a, dataLonga) {
   const U = {
     toMin, soDigitos, fazServicos, limparUsuario, senhaFraca, somarDias, limitesMes, r2, soma,
     FORMAS, CATEGORIAS_DESPESA, CATEGORIAS_PRODUTO, CATEGORIAS_SERVICO, TIPOS_LANC, sinalLanc, pagDe, pctComissao, totalItens,
-    categoriaServico, consumoServico, coberturaPlano, limitePlano, cicloDe, addMeses, montarMensagem, MSG_PADRAO, geraComissao, MODULOS, PACOTES,
+    categoriaServico, consumoServico, coberturaPlano, limitePlano, cicloDe, addMeses, montarMensagem, MSG_PADRAO, MSG_LEMBRETE, geraComissao, MODULOS, PACOTES,
     toHora(m) { return String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0'); },
     iso(d) { return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); },
     hojeISO() { return U.iso(new Date()); },

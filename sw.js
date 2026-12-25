@@ -1,7 +1,7 @@
 // Service worker: permite instalar como app e abrir sem internet.
 // Sempre busca a versão nova na rede; o cache só é usado quando está offline.
-const CACHE = 'barbearia-v7';
-const BASE = ['/', '/index.html', '/styles.css', '/config.js', '/api.js', '/app.js', '/manifest.webmanifest', '/icons/icon-192.png'];
+const CACHE = 'barbearia-v9';
+const BASE = ['/', '/index.html', '/styles.css', '/config.js', '/qrcode.js', '/api.js', '/app.js', '/manifest.webmanifest', '/icons/icon-192.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(BASE)).catch(() => {})); self.skipWaiting(); });
 self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim())); });
 self.addEventListener('fetch', e => {
